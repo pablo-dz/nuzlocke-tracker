@@ -1,0 +1,23 @@
+# ROMs and save files
+roms/
+*.gba
+*.nds
+*.sav
+*.ss[0-9]*
+
+# Python
+__pycache__/
+.venv/
+*.pyc
+.pytest_cache/
+
+# Node.js (future)
+node_modules/
+dist/
+
+# Environment variables
+.env
+.env.local
+
+# macOS
+.DS_Store
