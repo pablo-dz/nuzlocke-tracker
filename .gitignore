@@ -21,3 +21,6 @@ dist/
 
 # macOS
 .DS_Store
+
+# Local tracker database
+/.local/
