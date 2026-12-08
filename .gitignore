@@ -24,3 +24,6 @@ dist/
 
 # Local tracker database
 /.local/
+
+# Local editor settings
+/.vscode/
