@@ -4,6 +4,8 @@
 import json
 import socket
 from datetime import datetime
+from events import PartyEventDetector
+
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -38,21 +40,32 @@ def process_snapshot(message):
     print("-" * 60, flush=True)
 
 
-def process_message(message):
-    """Dispatch messages according to their type."""
+def process_message(message, detector):
 
     if message.get("schema_version") != 1:
         print("[WARNING] Unsupported schema version")
         return
 
-    if message.get("type") == "party_snapshot":
-        process_snapshot(message)
-    else:
+    if message.get("type") != "party_snapshot":
         print("[WARNING] Unknown message type")
+        return
+
+    process_snapshot(message)
+
+    events = detector.observe(message)
+
+    for event in events:
+
+        print(
+            f"[EVENT] {event['type']} | "
+            f"{json.dumps(event, sort_keys=True)}",
+            flush=True
+        )
 
 
 def handle_connection(connection):
-    """Read newline-delimited JSON from the TCP stream."""
+
+    detector = PartyEventDetector()
 
     with connection.makefile("rb") as stream:
         while True:
@@ -71,7 +84,7 @@ def handle_connection(connection):
 
             try:
                 message = json.loads(line)
-                process_message(message)
+                process_message(message, detector)
 
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 print(f"[ERROR] Invalid message: {error}")
