@@ -21,3 +21,9 @@ dist/
 
 # macOS
 .DS_Store
+
+# Local tracker database
+/.local/
+
+# Local editor settings
+/.vscode/
