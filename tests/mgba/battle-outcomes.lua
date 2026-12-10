@@ -5,7 +5,9 @@ local trainer = scenario == "trainer-victory" or trainer_team
 local defeat = scenario == "wild-defeat"
 local full_party = scenario == "wild-capture-to-pc"
 local alternate_ot = scenario == "wild-capture-alternate-ot"
-local capture = scenario == "wild-capture" or scenario == "wild-capture-retry" or full_party or alternate_ot
+local shiny_bonus = scenario == "wild-capture-shiny-bonus"
+local capture = scenario == "wild-capture" or scenario == "wild-capture-retry"
+    or full_party or alternate_ot or shiny_bonus
 local retry = scenario == "wild-capture-retry"
 local fixture = trainer and "oldale.ss0" or (full_party and "wild-full-party.ss0" or "wild-escape.ss0")
 
@@ -27,6 +29,26 @@ if alternate_ot then
     emu:write32(enemy + 4, emu:read32(enemy + 4) ~ 1)
     for offset = 0x20, 0x4C, 4 do
         emu:write32(enemy + offset, emu:read32(enemy + offset) ~ 1)
+    end
+end
+if shiny_bonus then
+    -- Seed a shiny PID in the temporary opponent record, preserving the block order.
+    local address = 0x02024744
+    local original = emu:read32(address)
+    local ot = emu:read32(address + 4)
+    local replacement
+    for low = 0, 0xFFFF do
+        local high = (ot ~ (ot >> 16) ~ low) & 0xFFFF
+        local candidate = (high << 16) | low
+        if candidate % 24 == original % 24 then
+            replacement = candidate
+            break
+        end
+    end
+    assert(replacement, "Expected a shiny PID with the original substructure order")
+    emu:write32(address, replacement)
+    for offset = 0x20, 0x4C, 4 do
+        emu:write32(address + offset, emu:read32(address + offset) ~ original ~ replacement)
     end
 end
 local expected_outcome = trainer and 1 or (defeat and 2 or 7)

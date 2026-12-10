@@ -121,8 +121,8 @@ local function scan_inventory(party, party_json)
     return inventory
 end
 
-local function sample_inventory(gap)
-    if gap then forget_inventory() end
+local function sample_inventory(gap, progress_baseline)
+    if gap or progress_baseline then forget_inventory() end
     local party = party_reader.read_party()
     if not party then
         report_invalid("Invalid party reading")

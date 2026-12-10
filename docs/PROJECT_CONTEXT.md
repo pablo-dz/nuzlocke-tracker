@@ -4,9 +4,9 @@ Traspaso del chat de desarrollo a Codex/VS Code, 9 de diciembre de 2026. Es una 
 
 ## Objetivo
 
-Construir una aplicación que permita jugar Nuzlockes con amigos (inicialmente el propietario, su hermano y su primo) sobre juegos de Pokémon, compartir progreso en salas en tiempo real, detectar posibles infracciones a reglas configurables y combatir entre participantes mediante una versión restringida de Pokémon Showdown. El jugador no debería registrar manualmente cada acción. El tracker observa la partida original y obtiene evidencia; el motor de reglas decide elegibilidad e infracciones. El sistema no pretende ser infalible frente a manipulación del cliente: diseñar integridad, detectar interrupciones y declarar incertidumbre en vez de prometer anti-cheat perfecto.
+Completar un tracker automático que permita jugar Nuzlockes con amigos (inicialmente el propietario, su hermano y su primo), compartir progreso en salas en tiempo real y revisar posibles infracciones a reglas configurables. El tracker observa la partida original y conserva la evidencia. El motor de reglas interpreta esa evidencia y distingue los casos indeterminados, incluidos los cortes de observación.
 
-El PvP debe utilizar exclusivamente los Pokémon elegibles que el tracker autoriza, no un teambuilder libre de Showdown. El servidor futuro debe validar especie, identidad, movimientos, habilidad, IV/EV, nivel, objeto y demás parámetros relevantes frente al estado autorizado y reglas de la sala. Definir luego condiciones de combate (por ejemplo, curación y PP al inicio, escalado de nivel, reglas de generación). No se ha decidido aún el stack web/backend definitivo ni el proveedor de hosting. Buscar costos bajos y buena escalabilidad, sin imponer prematuramente microservicios ni infraestructura compleja.
+El PvP se evaluará después de validar el tracker completo. La intención futura es restringir Pokémon Showdown a los Pokémon autorizados por el tracker. Para mantener esa posibilidad, el modelo conserva identidades, procedencia del inventario y decisiones de reglas con sus referencias de evidencia. La autorización de los combates, los datos adicionales y sus formatos se definirán cuando se retome el PvP. El stack web, el backend definitivo y el proveedor de hosting siguen abiertos.
 
 ## Arquitectura
 
@@ -16,22 +16,22 @@ flowchart TD
     B --> C[Bridge TCP local]
     C --> D[Tracker Python: validación y eventos]
     D --> E[(SQLite: estado y hechos selectivos)]
-    D --> F[Motor de reglas Nuzlocke futuro]
+    D --> F[Motor de reglas Nuzlocke]
     F --> G[Backend de salas futuro]
     G --> H[Frontend futuro]
-    G --> I[Showdown restringido futuro]
+    G -.-> I[Extensión de PvP tras completar el tracker]
     J[Catálogos estáticos] --> D
     J --> F
 ```
 
-Capas separadas: lector específico del juego, transporte, validación y detección de cambios, persistencia, lógica de dominio, sincronización multijugador, PvP e interfaz. No duplicar reglas entre Lua y Python ni usar Showdown como fuente de verdad del inventario. La persistencia local es un paso hacia la infraestructura multijugador, no un diseño remoto definitivo.
+El lector específico del juego, el transporte, la validación, la persistencia, el motor de reglas y la interfaz tienen responsabilidades separadas. El tracker es la fuente de verdad del inventario y de los hechos observados. La sincronización multijugador y las extensiones futuras consumen esos datos mediante contratos explícitos.
 
 ## Entorno y repositorio
 
 - macOS, Apple Silicon/Homebrew, zsh, VS Code, mGBA con Lua; Python 3.14 observado en terminal y Lua 5.5.1 instalado. Tests Python con unittest (no asumir pytest).
 - Repo local `~/Documents/nuzlocke-tracker`; remoto `https://github.com/pablo-dz/nuzlocke-tracker`.
 - ROM local `roms/emerald.gba` (BPEE revisión 0, SHA-1 verificado contra la referencia). No incluir ROMs o saves en Git. Decompilación `~/Documents/pokeemerald`, clon existente. Revisión de fuente del catálogo: `6794a61d4d2d1efdc5a8002bd0fd05ac2a06f516`.
-- `develop` estable; fase actual en `feature/game-context`. Revisar el estado real antes de editar. El merge de inventario #6 se observó en `265774c`, incluyendo `54bc0c6` y `c44a2cf`.
+- Revisar el estado real antes de editar. La fase de reglas se desarrolló en `feature/nuzlocke-rules` sobre el merge de Game Context `efc20ab`. El merge de inventario #6 se observó en `265774c`, incluyendo `54bc0c6` y `c44a2cf`.
 
 ## Implementación existente
 
@@ -65,16 +65,23 @@ Rutas relevantes (confirmar en checkout):
 
 ## Persistencia y optimización ya acordadas
 
-SQLite local `.local/tracker.sqlite3`. La CLI persistente es `python3 apps/tracker/main.py --mode inventory --run emerald-test`. El esquema usa `user_version=3`, WAL, claves foráneas y transacciones. La migración desde v2 añade `context_events` y conserva inventario, sesiones, historial y checkpoints.
+SQLite local `.local/tracker.sqlite3`. La CLI persistente es `python3 apps/tracker/main.py --mode inventory --run emerald-test`. El esquema usa `user_version=8`, WAL, claves foráneas y transacciones. Las migraciones añaden `context_events` en v3, `permadeath_runs` y `permadeath_deaths` en v4, `capture_zone_maps` y `capture_opportunities` en v5, `capture_zone_options` y `capture_decisions` en v6, `level_cap_stages` y `level_cap_findings` en v7, y `duplicate_clause_runs`, `capture_family_claims` y `capture_duplicate_evidence` en v8. Conservan inventario, sesiones, historial y checkpoints.
 
 - `context_events` conserva resultados, cortes y la marca de inicio del canal por sesión. El estado actual se mantiene en memoria. El ID provisional de una captura se guarda en la columna `pokemon_id`, con el lugar de aparición y la evidencia de combate en el payload. Los huecos entre secuencias almacenadas pueden corresponder a mensajes de estado transitorios. Al recuperar una sesión que quedó abierta, el receptor añade una marca de interrupción tras el último evento durable.
 
 - Una fila por identidad conocida en la partida, con especie, ubicación actual (`party`, `box`, `unknown`), última ubicación conocida y atributos proyectados; no duplicar PID/OT/especie/ubicación en JSON.
-- Atributos comunes: moves, experience, friendship, nature, ability_slot, held_item, ivs, evs, met_location, met_level, is_egg. Party añade level, hp, max_hp, status. No almacenar PP actuales, estadísticas derivables, nombres de catálogo ni direcciones. Nivel en PC pendiente de cálculo por curva de crecimiento; no asumir que todo lo necesario para PvP ya está decodificado (p. ej. género, PP Ups, reglas de PP requieren revisión según formato).
+- Atributos comunes: moves, experience, friendship, nature, ability_slot, held_item, ivs, evs, met_location, met_level, is_egg. Party añade level, hp, max_hp, status. Evitar almacenar PP actuales, estadísticas derivables, nombres de catálogo y direcciones. El nivel en PC sigue pendiente de cálculo por curva de crecimiento.
 - Checkpoint solo metadatos de protocolo/game/sequence, no segunda copia de inventario. `get_checkpoint` reconstruye estado compacto desde filas observadas, no payload exacto original. Actualizar filas solo si cambia proyección o ubicación. No se guardan snapshots históricos. Persistir eventos relevantes como desmayo, recuperación física, nivel, especie, movimientos, primera observación y traslados party↔box; no guardar cada cambio HP, reorder o movimiento caja↔caja. No confundir eventos físicos con hechos Nuzlocke.
 - Ejemplo medido: 5 Pokémon (1 party, 4 PC), JSON 1572 B, base principal 56 KiB, WAL/SHM aparte. Checkpoint metadata-only. Esto no mide RAM ni CPU. No introducir compresión, bit packing ni dependencias por ahorros marginales sin evidencia.
-- Se detectaron desmayos y recuperación en modo diagnóstico real y funcionó fast-forward, pero la auditoría del modo persistente real solo mostró inicialización; pruebas automatizadas de persistencia sí aprobaron. Pendiente validar ciclo real y reinicio, medir CPU/RAM/throughput con PC lleno, señalar intervalos inválidos. No asumir que todo esto está resuelto.
+- La prueba real de derrota por TCP verificó la persistencia del desmayo y la recuperación física tras reabrir SQLite. Siguen pendientes la auditoría real de traslados de inventario y las medidas de CPU, RAM y tráfico con el PC lleno.
 
-## Reglas futuras
+## Reglas Nuzlocke
 
-Muerte permanente separada del estado HP, first encounter y captura por zona (incluida oportunidad fallida), level caps por progreso, cláusulas (dupes, shiny, regalos, starters, encuentros especiales, etc.) configurables por sala. El usuario aún no ha fijado todas las reglas. El motor debe poder distinguir hecho observado, inferencia y desconocido; registrar infracciones con evidencia, no prohibir arbitrariamente. Para PvP, validar elegibilidad incluso después de reapariciones, reconexiones y cambios de equipo. Las reglas concretas y formatos se definirán antes de implementar el motor.
+- La muerte permanente es optativa por partida y se establece a partir de la activación de `--permadeath`. Se exige inventario v2 con canal de contexto v3 en la misma sesión para disponer de sus marcas de continuidad. Se conserva una exclusión por identidad provisional con referencia al primer evento físico `POKEMON_FAINTED`. La exclusión y el evento se guardan en la misma transacción. Curación, reconexión y movimientos de inventario preservan la exclusión.
+- Las zonas de captura se configuran de forma prospectiva por partida con `--capture-zones`. Cada mapa del catálogo admite una asignación y varios mapas pueden compartir zona. La primera evidencia atribuible de un combate salvaje simple queda persistida con referencia al evento de contexto. Los cortes con mapa conservado y las capturas sin reconciliación dejan la oportunidad indeterminada. Una zona sin evidencia registrada se muestra como `unobserved`.
+- Las infracciones por capturas posteriores requieren una oportunidad agotada y un combate distinto demostrado en el mismo tramo continuo. Las capturas posteriores a un corte quedan indeterminadas y la repetición de una identidad provisional se registra como reobservación. La decisión es durable y referencia los eventos de contexto.
+- La cláusula optativa `shiny_bonus` exceptúa un rival shiny acreditado con el PID y OT iniciales en Emerald. Las capturas confirmadas bajo esa cláusula quedan registradas como excepción y el primer encuentro ordinario conserva su propio cupo.
+- El progreso de Emerald se observa como máscara de medallas y flag del Salón de la Fama tras tres frames válidos en el mapa. Viaja como extensión opcional de `context_state` v3 y se guarda al cambiar en `context_events`. `get_progress()` distingue la última evidencia durable de una observación que sigue vigente dentro de una sesión continua. Al detectar un cambio pendiente de confirmar, el puente suspende la etapa. Cuando la establece, publica primero la evidencia de progreso y luego un snapshot de inventario para iniciar la comparación de niveles.
+- Los límites de nivel son optativos y se configuran para una máscara exacta de medallas y el estado de liga. Solo se registra una infracción al cruzar el límite con dos lecturas consecutivas de un Pokémon en el equipo bajo la misma etapa. Observarlo ya por encima genera una revisión. Los hallazgos conservan la referencia a progreso e inventario, y una infracción conserva también el aumento de nivel que la justifica.
+- La cláusula optativa `dupes_clause` agrupa especies con la tabla evolutiva de Emerald y se fija con la configuración de zonas. Solo una captura previa legal y confirmada acredita la familia, incluidos los shiny permitidos y los Pokémon fallecidos. Un encuentro duplicado preserva la oportunidad ordinaria. Una captura duplicada registra una infracción, y una identidad provisional ya registrada se trata como reobservación. La excepción shiny tiene prioridad si también está activa.
+- Siguen pendientes otras cláusulas de sala y la evaluación de formatos especiales de encuentro. La futura elegibilidad de PvP podrá derivarse del inventario válido y las decisiones del motor de reglas.

@@ -36,16 +36,24 @@ SCENARIOS = {
     "boot": Scenario(240, "boot.lua"),
     "prepare-oldale": Scenario(1360, "prepare-oldale.lua", save_state="oldale.ss0"),
     "oldale-center": Scenario(180, "oldale-center.lua", load_state="oldale.ss0"),
+    "badge-progress": Scenario(56, "badge-progress.lua", load_state="oldale.ss0"),
     "prepare-wild-escape": Scenario(
         940, "wild-escape.lua", load_state="oldale.ss0", save_state="wild-escape.ss0"
     ),
     "wild-escape": Scenario(1800, "wild-escape.lua", load_state="oldale.ss0"),
+    "level-cap-crossing": Scenario(3200, "wild-escape.lua", load_state="oldale.ss0"),
+    "level-cap-review": Scenario(3200, "wild-escape.lua", load_state="oldale.ss0"),
+    "wild-escape-then-capture": Scenario(8100, "wild-escape.lua", load_state="oldale.ss0"),
     "wild-escape-midbattle": Scenario(400, "wild-escape.lua", load_state="wild-escape.ss0"),
     "wild-victory": Scenario(1700, "wild-victory.lua", load_state="wild-escape.ss0"),
     "trainer-victory": Scenario(4100, "battle-outcomes.lua", load_state="oldale.ss0"),
     "trainer-team": Scenario(5400, "battle-outcomes.lua", load_state="oldale.ss0"),
     "wild-defeat": Scenario(11700, "battle-outcomes.lua", load_state="wild-escape.ss0"),
     "wild-capture": Scenario(2050, "battle-outcomes.lua", load_state="wild-escape.ss0"),
+    "wild-capture-shiny-bonus": Scenario(2050, "battle-outcomes.lua", load_state="wild-escape.ss0"),
+    "wild-capture-rewind": Scenario(4100, "capture-rewind.lua", load_state="wild-escape.ss0"),
+    "wild-duplicate-capture": Scenario(4100, "capture-rewind.lua", load_state="wild-escape.ss0"),
+    "wild-duplicate-rewind": Scenario(4100, "capture-rewind.lua", load_state="wild-escape.ss0"),
     "wild-capture-alternate-ot": Scenario(2050, "battle-outcomes.lua", load_state="wild-escape.ss0"),
     "wild-capture-retry": Scenario(3350, "battle-outcomes.lua", load_state="wild-escape.ss0"),
     "prepare-full-party": Scenario(
@@ -76,7 +84,7 @@ def main():
     if args.check_bridge:
         from check_mgba_bridge import EXPECTED
         if args.scenario not in EXPECTED:
-            parser.error("--check-bridge requires a capture, trainer-victory or battle-interruptions scenario")
+            parser.error("--check-bridge requires one of: " + ", ".join(EXPECTED))
     if args.scenario == "battle-suite":
         if args.frames is not None or args.expect_map is not None:
             parser.error("--frames and --expect-map apply to individual scenarios")
@@ -147,7 +155,7 @@ def run_scenario(args, name):
                 save_argument = str(save)
             if args.check_bridge:
                 from check_mgba_bridge import bridge_receiver, verify
-                receiver = bridge_receiver(workdir)
+                receiver = bridge_receiver(workdir, scenario=name)
             else:
                 receiver = nullcontext((None, None))
             with receiver as (database, bridge_port):
@@ -170,13 +178,17 @@ def run_scenario(args, name):
                 lines = result.stdout.splitlines()
                 passed = result.returncode == 0 and any(line.startswith("TEST_OK ") for line in lines)
             if passed and database is not None:
-                verify(database, name)
+                try:
+                    verify(database, name)
+                except AssertionError as error:
+                    print(result.stdout.rstrip())
+                    if result.stderr:
+                        print(result.stderr.rstrip())
+                    print(f"FAIL {name} bridge validation: {error}")
+                    return 1
             if output is not None and passed:
                 output.parent.mkdir(exist_ok=True)
                 output.hardlink_to(workdir / scenario.save_state)
-    except AssertionError as error:
-        print(f"FAIL {name} bridge validation: {error}")
-        return 1
     except (OSError, subprocess.TimeoutExpired) as error:
         print(f"INCONCLUSIVE {error}")
         return 2

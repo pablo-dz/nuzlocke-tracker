@@ -2,6 +2,8 @@
 
 Última auditoría local: 9 de diciembre de 2026. Las etiquetas describen el estado de trabajo.
 
+La prioridad es completar el tracker automático, primero en local y luego en salas multijugador. El PvP se retomará cuando el tracker esté validado de extremo a extremo.
+
 ## Estado por fases
 
 | Fase | Alcance | Estado |
@@ -18,15 +20,21 @@
 | 3.2.3 | Contexto de combate y Pokémon enemigos | Contexto de apertura validado en combates salvajes y de entrenador simples, incluidos dos rivales del mismo equipo. Pendientes los formatos especiales de la matriz |
 | 3.2.4 | Detección de capturas y resultados de encuentro | Validada en headless para capturas salvajes simples al equipo y al PC en BPEE rev. 0 |
 | 3.2.5 | Integración TCP/Python/SQLite de hechos de contexto | Validada en mGBA 0.10.5 headless y Qt con Emerald BPEE rev. 0, incluido fast-forward y una carga nativa con retroceso |
-| 3.3 | Motor de reglas Nuzlocke y progreso | Pendiente |
-| 3.4 | Preparación PvP y elegibilidad | Pendiente |
+| 3.3 | Motor de reglas Nuzlocke y progreso | Alcance local validado, pendiente de revisión de entrega |
+| 3.3.1 | Muerte permanente a partir de desmayos observados | Validada con Emerald BPEE rev. 0 por TCP y SQLite |
+| 3.3.2 | Zonas configurables y oportunidad de captura | Validada por TCP y SQLite con capturas, huidas e interrupciones en BPEE rev. 0 |
+| 3.3.3 | Detección de capturas posteriores y excepción shiny | Validada en BPEE rev. 0 por TCP y SQLite |
+| 3.3.4.A | Observación durable de progreso | Medalla Piedra, rebobinado y reapertura de SQLite validados en BPEE rev. 0 |
+| 3.3.4.B | Límites de nivel configurables | Infracción y revisión validadas con una subida real de nivel en Emerald |
+| 3.3.5 | Cláusula de duplicados | Validada con familias de Emerald, capturas confirmadas y reobservación por TCP y SQLite |
+| 3.4 | Cierre del tracker local, revisión de infracciones y recuperación de sesiones | Pendiente |
 | 4 | Backend, salas, jugadores, sincronización y persistencia remota | Pendiente |
-| 5 | Showdown personalizado y restringido | Pendiente |
-| 6 | Interfaz gráfica y experiencia multijugador | Pendiente |
+| 5 | Interfaz del tracker y experiencia multijugador | Pendiente |
+| 6 | Validación de extremo a extremo del tracker | Pendiente |
 
 ## Estado verificado del repositorio
 
-- `feature/game-context` está en `45a57f6` con los siete archivos de ubicación y catálogo. Va un commit por delante de `develop` (`265774c`). `54bc0c6` es ancestro de HEAD. Cada rama coincide con su referencia local `origin/*`. `main` sigue en `b6c20bd`. El historial se comprobó localmente, sin consultar el remoto.
+- La entrega de la fase 3.3 se prepara en `feature/nuzlocke-rules` sobre `develop` en `efc20ab`, el merge de Game Context. GitHub confirmó ese punto de partida. La auditoría inicial había encontrado `feature/game-context` en `45a57f6`, sobre `develop` en `265774c`.
 - Al inicio de la auditoría no había cambios en archivos rastreados ni entradas en el stash. `AGENTS.md`, los dos documentos de `docs/`, `game_state_probe.lua` y su test estaban sin rastrear. Los dos archivos del probe coinciden byte a byte con `nuzlocke_game_state_probe.zip`.
 - `python3 -m unittest discover -s tests -v` aprobó 61 tests en 0,297 s con Python 3.14.3. `lua tests/lua/test_location.lua` y `lua tests/lua/test_game_state_probe.lua` aprobaron con Lua 5.5.1. Las pruebas de los lectores usan memoria simulada y el receptor de inventario se ejercita con sockets locales emparejados.
 - El catálogo regenerado con `scripts/build_emerald_map_catalog.py` y un destino temporal coincide byte a byte con el archivo rastreado (518 mapas, 213 secciones, 61.421 bytes). La fuente local `pret/pokeemerald` está en `6794a61d4d2d1efdc5a8002bd0fd05ac2a06f516`.
@@ -238,7 +246,128 @@ El arranque Qt funcionó al autorizar acceso a los servicios gráficos fuera del
 
 La prueba Qt `--native-only` aprobó por separado. SQLite registró `frame_rewind` del frame 7.194 al 2.300, validó un snapshot inicial al retomar el combate parcial y conservó cero resultados de encuentro en esa sesión. El ensayo del guion en modo headless reprodujo dos capturas, el regreso al combate y los tres límites esperados en SQLite. Pasaron también 68 pruebas Python, las cinco suites Lua en 5.4.7 y 5.5.1, `battle-suite` (11 de 11) y `oldale-center`. Esta sesión requirió interacción manual con los menús de Qt.
 
-El siguiente paso es revisar y consolidar Game Context para entregar el alcance validado antes del primer incremento del motor de reglas en 3.3.
+Game Context se fusionó en `develop` mediante la PR #7 y el merge `efc20ab`. Se comprobó que `60162e9` es ancestro de `develop`.
+
+## 3.3 Motor de reglas Nuzlocke
+
+### 3.3.1 Muerte permanente
+
+`python3 apps/tracker/main.py --mode inventory --run <run-id> --permadeath` activa la política para esa partida persistente. Es optativa y prospectiva. Una vez activada, sigue vigente en las siguientes sesiones aunque se omita el flag. El receptor usa el evento `POKEMON_FAINTED` de inventario v2, emitido al observar PS positivos y luego cero para la misma identidad en el equipo. Exige un canal de contexto v3 en la misma sesión para contar con señales de discontinuidad. Una muestra inicial con cero PS, un regreso desde el PC o un salto de secuencia se tratan como observaciones insuficientes.
+
+La migración SQLite de v3 a v4 añade `permadeath_runs` y `permadeath_deaths`. Se registra una sola exclusión por identidad provisional y partida, referenciada al primer desmayo a través de `events.id`. La exclusión, el evento físico y el checkpoint se escriben en la misma transacción. La curación, la reaparición y las nuevas sesiones preservan el primer desmayo. El modo de inventario imprime `[RULE] PERMADEATH` al registrar una exclusión nueva y `TrackerStorage.get_permadeath(pokemon_id)` devuelve su evidencia. La ausencia de exclusión solo significa que el motor carece de una muerte registrada para esa identidad.
+
+Pasaron 77 pruebas Python. Las nueve nuevas verifican activación, persistencia tras curación y reintentos, aislamiento por partida, continuidad, compatibilidad con el puente anterior, migración y rollback. Pasaron las cinco suites Lua en 5.4.7 y 5.5.1 y los 11 escenarios headless de combate. En mGBA 0.10.5, `python3 scripts/run_mgba_experiment.py wild-defeat --check-bridge` observó un desmayo en el snapshot 31 y la recuperación física en el 33. Al reabrir la base temporal se conservó la exclusión referida al primer evento, con los PS ya restaurados. El recorrido tardó 3,96 s incluyendo mGBA, TCP y SQLite. La regla añade una fila por identidad excluida y mantiene el formato de los mensajes del puente.
+
+### 3.3.2 Zonas configurables y oportunidad de captura
+
+`python3 apps/tracker/main.py --mode inventory --run <run-id> --capture-zones .local/capture-zones.json` establece un mapa de zonas por partida. Los IDs de mapa se escriben como números decimales del catálogo y un mapa pertenece a una única zona. La primera configuración se aplica a los eventos nuevos y se conserva al reiniciar. Volver a pasar la misma configuración es idempotente. Para usar otra distribución se configura una partida distinta.
+
+```json
+{
+  "schema_version": 1,
+  "game_code": "BPEE",
+  "zones": [
+    {"id": "route-101", "maps": [16]}
+  ]
+}
+```
+
+El motor proyecta el primer encuentro salvaje simple con rival observado y mapa asignado a la zona. Puede usar un combate observado desde la mitad si consigue la evidencia requerida para el resultado. SQLite conserva el estado de la oportunidad y una referencia al evento de contexto en la misma transacción. Una zona puede abarcar varios mapas y sigue teniendo una sola fila de oportunidad. La consola anuncia la primera clasificación y `TrackerStorage.get_capture_opportunities()` expone el estado y su evidencia.
+
+| Estado | Evidencia |
+|---|---|
+| `captured` | Resultado de captura `7` reconciliado con el inventario |
+| `failed` | Victoria `1`, derrota `2` o huida del jugador `4` en un encuentro salvaje simple |
+| `indeterminate` | Resultado no admitido, captura pendiente de confirmar o interrupción que conservó el mapa del combate |
+| `unobserved` | Zona configurada que aún carece de evidencia atribuible |
+
+Un resultado posterior se conserva como hecho físico y la proyección de la zona mantiene su primera evidencia. Los mapas sin asignar, combates de entrenador y formatos especiales quedan fuera de la proyección. Un corte sin mapa observado puede ocultar un encuentro, de modo que `unobserved` expresa ausencia de evidencia atribuible. Las decisiones sobre capturas posteriores se añaden en 3.3.3.
+
+Pasaron 90 pruebas Python, incluidas 13 nuevas para validación de mapas, agrupación, continuidad, persistencia y rollback. Pasaron las cinco suites Lua con 5.4.7 y 5.5.1 y 11 escenarios de combate headless. Seis ejecuciones de `--check-bridge` verificaron en SQLite la captura al equipo y al PC, la huida completa y parcial, el inventario inválido y la interrupción. Tardaron entre 0,24 s y 1,38 s de pared por escenario, con las copias, el emulador, TCP y SQLite. El cambio conserva los mensajes del puente y añade una consulta indexada por mapa en los hechos atribuibles.
+
+### 3.3.3 Infracciones por capturas posteriores y excepción shiny
+
+Una captura reconciliada en una zona agotada se registra como infracción si el nuevo combate comenzó después del cierre del primero y se observó su inicio en la misma sesión, con continuidad de combate entre ambos. Un resultado inicial indeterminado, un reinicio, un corte o una captura en otra sesión dejan la decisión indeterminada. Si ya se registró la misma identidad provisional en la zona, se conserva como reobservación. Esta identidad puede coincidir en clones, de modo que la categoría describe la evidencia disponible.
+
+El archivo de zonas admite la opción booleana `"shiny_bonus": true`, desactivada por defecto y fija junto a los mapas de la partida. Para Emerald se aplica el XOR de las mitades de 16 bits del PID y el OT iniciales del rival con umbral inferior a 8. Los encuentros shiny con evidencia de apertura quedan fuera del cupo ordinario. Si se confirma una captura shiny, se guarda como excepción incluso cuando aún no existe una oportunidad ordinaria registrada. Las partidas configuradas con el esquema anterior conservan la política estricta.
+
+SQLite v6 añade `capture_zone_options` y `capture_decisions`. Cada decisión se guarda junto con su evento de contexto en la misma transacción. `get_capture_decisions()` devuelve la evidencia de la captura y, cuando corresponde, la primera oportunidad. Los protocolos del puente conservan el mismo formato. La búsqueda de cortes se apoya en un índice parcial sobre eventos de interrupción.
+
+El caso de huida y captura consecutivas reveló una lectura de equipo inválida al entrar en combate. El reconciliador permite establecer una línea base válida después de esa lectura inicial. Una invalidación posterior a la línea base sigue dejando la captura indeterminada. La continuidad del combate se evalúa a partir de sus propias marcas y la reconciliación de inventario conserva sus controles.
+
+| Ensayo por TCP hasta SQLite | Resultado |
+|---|---|
+| `wild-escape-then-capture --check-bridge` | Una infracción después de huir y capturar en el siguiente combate continuo de la misma zona |
+| `wild-capture-rewind --check-bridge` | Dos capturas físicas y una reobservación de la misma identidad tras rebobinar |
+| `wild-capture-shiny-bonus --check-bridge` | Excepción aplicada y oportunidad ordinaria `unobserved`. Preparación sintética del PID en una instancia de prueba de la ROM real |
+| `wild-capture-alternate-ot --check-bridge` y `wild-defeat --check-bridge` | El tramo con inventario inválido quedó indeterminado. La muerte permanente conservó su evidencia tras curación |
+
+Pasaron 100 pruebas Python, cinco suites Lua en ambas versiones, `battle-suite` (11 de 11) y la regresión de Oldale. Los tres ensayos específicos de infracción, rebobinado y shiny tardaron 3,36 s, 1,44 s y 0,82 s de pared respectivamente, con las copias, el emulador, TCP y SQLite.
+
+### 3.3.4.A Progreso de partida
+
+El lector pasivo `progress.lua` se activa en Game Context para el perfil BPEE rev. 0. Observa `gSaveBlock1Ptr` en `0x03005D8C`, con los flags de sistema en el offset `0x137C`. El bit de obtención del starter permite comenzar a leer esa etapa de la partida. Los flags de medalla van de `0x867` a `0x86E`, y el registro del Salón de la Fama corresponde a `0x864`. La observación usa una máscara de ocho bits y un booleano. La máscara conserva qué medallas estuvieron presentes, incluso si se obtienen en otro orden.
+
+El lector espera tres frames consecutivos en `CB2_Overworld` con el mismo puntero y los mismos bits de progreso. Cada intento válido lee el callback, el puntero antes y después y una palabra de flags. El puente añade el campo opcional `progress` a `context_state` v3 cuando hay una línea base, un cambio estable o una invalidación. El receptor guarda esas observaciones en `context_events` y `get_progress()` devuelve la última evidencia y si sigue vigente dentro de una sesión continua. Un rebobinado o un reset exige una nueva línea base. Una pérdida de flags dentro del mismo tramo se registra como regresión observada.
+
+`python3 scripts/run_mgba_experiment.py badge-progress --check-bridge` ejecutó el script original de otorgamiento de la Medalla Piedra en una copia privada del estado de Oldale, preparando su punto de entrada en memoria de ensayo. El juego cambió el flag de la medalla y la variable de historia de Rustboro. El puente guardó las máscaras `0 → 1 → 0`, con la última como línea base tras restaurar el savestate. El ensayo tardó 0,17 s de pared e incluyó mGBA, TCP y reapertura de SQLite. La ruta completa de gimnasio y el Salón de la Fama siguen pendientes de validación experimental. El decodificado de las ocho medallas y del flag de liga se comprobó con memoria simulada.
+
+Pasaron 104 pruebas Python, seis suites Lua con 5.4.7 y 5.5.1, 11 escenarios de combate headless y `oldale-center`. También aprobaron las siete pruebas por TCP de progreso, captura posterior, rebobinado, shiny, captura al PC, derrota e interrupciones.
+
+### 3.3.4.B Límites de nivel configurables
+
+La regla se activa por partida con `python3 apps/tracker/main.py --mode inventory --run <run-id> --level-caps .local/level-caps.json`. La tabla es prospectiva y permanece fija en esa partida. Cada etapa identifica la máscara exacta de medallas y el indicador del Salón de la Fama. El límite se aplica a partir del inicio de la etapa observada. Si la configuración omite la etapa o falta progreso vigente, se suspende la evaluación.
+
+```json
+{
+  "schema_version": 1,
+  "game_code": "BPEE",
+  "stages": [
+    {"badge_mask": 0, "league_cleared": false, "cap": 15},
+    {"badge_mask": 1, "league_cleared": false, "cap": 18}
+  ]
+}
+```
+
+Una infracción requiere ver al mismo Pokémon en el equipo en dos lecturas consecutivas bajo la misma etapa, primero en el límite o por debajo y luego por encima. Encontrar a un Pokémon ya por encima, por ejemplo al entrar en la partida o salir del PC, genera una observación para revisión. El PC conserva sus datos de experiencia y la regla usa los niveles observados del equipo. Se conserva una sola revisión mientras la misma identidad sigue por encima dentro de la etapa y se interrumpe la comparación de niveles ante cortes de inventario. Un corte de contexto suspende también la etapa.
+
+El puente invalida la etapa previa en cuanto detecta un posible cambio de flags y publica la etapa estable antes del siguiente inventario. Fuerza un snapshot v2 completo al establecer la línea base, incluso si el inventario permanece igual. Ese snapshot extra tuvo 2.158 bytes de JSON en el caso de referencia con un Pokémon en el equipo y cuatro en el PC. Los mensajes conservan los protocolos existentes. SQLite v7 añade `level_cap_stages` y `level_cap_findings`, y guarda la decisión dentro de la transacción del inventario. Las infracciones apuntan al evento de aumento de nivel y al progreso que fija el límite.
+
+| Ensayo por TCP hasta SQLite | Resultado |
+|---|---|
+| `level-cap-crossing --check-bridge` | Infracción al pasar de nivel 8 a 9 con límite 8 |
+| `level-cap-review --check-bridge` | Una revisión al observar el nivel 8 con límite 7. La subida posterior a nivel 9 conservó la misma revisión |
+| `badge-progress`, `wild-escape-then-capture`, `wild-capture-to-pc` y `wild-defeat` con `--check-bridge` | Regresiones aprobadas de progreso, capturas y muerte permanente |
+
+El experimento preparó el EXP inicial de un Torchic en una copia de prueba. Emerald otorgó el EXP restante y realizó la subida durante la batalla. Pasaron 114 pruebas Python, las seis suites Lua en ambas versiones, 11 escenarios de combate headless y la regresión de Oldale.
+
+### 3.3.5 Cláusula de duplicados
+
+La opción booleana `"dupes_clause": true` en el archivo de `--capture-zones` habilita la cláusula para la partida. Está desactivada por defecto. Al igual que las zonas y la excepción shiny, se fija al configurar la partida y se aplica a eventos nuevos. Las partidas configuradas bajo el esquema anterior conservan su política.
+
+El catálogo reúne las 386 especies jugables de Emerald en 202 familias mediante los vínculos de su tabla evolutiva original. Los vínculos se recorren en ambos sentidos y las ramas comparten familia. El índice usa el identificador interno mínimo de cada grupo como clave estable. Se regeneró a partir de la revisión de `pret/pokeemerald` ya fijada por el catálogo y añadió 5.980 bytes al JSON. Los campos anteriores del catálogo permanecen iguales.
+
+Cuenta la primera captura confirmada y válida de cada familia dentro de una zona configurada. Las capturas shiny permitidas también cuentan. Una muerte permanente, un traslado o una desconexión conservan la evidencia de familia. La presencia en inventario, los regalos, los starters, las capturas indeterminadas y las infracciones quedan fuera de ese registro.
+
+El encuentro con una familia acreditada deja disponible la oportunidad de la zona. Si se confirma la captura, el tracker registra una infracción con referencia a la captura válida previa. Si reaparece la misma identidad provisional, se guarda como reobservación. La regla de duplicados consulta el historial de la partida aunque los dos encuentros pertenezcan a sesiones distintas. Con ambas cláusulas activas, la excepción shiny tiene prioridad.
+
+SQLite v8 añade `duplicate_clause_runs`, `capture_family_claims` y `capture_duplicate_evidence`. La familia, la decisión y su evidencia se guardan en la transacción del evento. Se conserva una referencia a la primera captura válida por familia y partida. El puente sigue usando los mismos mensajes.
+
+Pasaron 123 pruebas Python, seis suites Lua en ambas versiones, 11 escenarios de combate headless y la regresión de Oldale. Los casos sintéticos verificaron ramas evolutivas, huidas, una segunda zona con oportunidad libre, Pokémon fallecidos, prioridad shiny, migración y rollback. Por TCP hasta SQLite, `wild-duplicate-capture --check-bridge` confirmó la infracción con un segundo ejemplar de PID preparado en una copia de prueba. `wild-duplicate-rewind --check-bridge` confirmó una reobservación tras repetir el mismo ejemplar. También pasaron por TCP las regresiones de shiny, límite de nivel, captura posterior y muerte permanente.
+
+La configuración inicial de una partida aplica juntas las zonas y cláusulas, la muerte permanente y los límites de nivel. Si una opción entra en conflicto con la política guardada, SQLite revierte el conjunto de cambios. La prueba de CLI verifica esta recuperación.
+
+La revisión de entrega comprobó 124 pruebas Python, las seis suites Lua en 5.4.7 y 5.5.1, los 11 escenarios headless de combate, la regresión de Oldale y los 17 escenarios por TCP y SQLite. El catálogo se regeneró con resultado idéntico.
+
+Tras la revisión de entrega de la fase 3.3, **3.4** completará el flujo local de iniciar y retomar una partida, consultar inventario y progreso, y revisar las infracciones con su evidencia.
+
+## Criterio de cierre del tracker
+
+El tracker debe permitir que los jugadores completen una partida compatible con seguimiento automático del inventario, las capturas y el progreso. Deben poder configurar las reglas, consultar las infracciones y los casos indeterminados, y retomar la sesión tras un corte. En salas, el progreso de cada jugador debe mantenerse separado y sincronizarse en vivo. Estas capacidades se validarán de extremo a extremo en una partida real.
+
+## Extensión futura de PvP
+
+Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al inventario autorizado. El diseño del tracker conserva identidades, evidencia de origen y decisiones de reglas como datos de dominio reutilizables. La autorización de combates y el formato de integración con Showdown se definirán al retomar esta extensión.
 
 ## Game Context: criterios de finalización
 
@@ -252,9 +381,9 @@ El siguiente paso es revisar y consolidar Game Context para entregar el alcance 
 
 1. Los intervalos de memoria inválida y los cortes TCP pueden ocultar hechos críticos. El receptor registra los límites observados, incluido el retroceso del contador por una carga nativa de Qt. Quedan pendientes las cargas nativas cuyo contador coincida con el esperado y la recuperación de eventos perdidos.
 2. Cursor PC/guardería/liberación: ausencia no demuestra liberación. Mantener última ubicación, no confirmar sin evidencia.
-3. Auditoría persistente real de fase 3.1 solo confirmó snapshot inicial; validar desmayo, cambios de ubicación, cierre/reinicio e historial en SQLite.
+3. La prueba de derrota de 3.3.1 verificó desmayo, curación y reapertura de SQLite. Siguen pendientes una prueba real del ciclo de traslados de inventario y la auditoría del historial completo.
 4. Validación de mapa filtrado en mGBA, partida activa y compatibilidad de ROM/revisión aún pendientes. Fuentes técnicas no sustituyen observación real.
-5. Nivel de PC desde experiencia y curva de crecimiento; revisar datos necesarios para PvP (género, PP Ups, condiciones de restauración, formas/casos especiales) sin almacenar redundancia.
+5. Obtener el nivel de los Pokémon del PC a partir de su experiencia y curva de crecimiento para completar la vista de inventario.
 6. Medidas reales de CPU/RAM/latencia, tráfico con PC lleno y escalabilidad multijugador pendientes. No optimizar agresivamente sin medir. No prometer anti-cheat invulnerable: un cliente controlado por jugador puede manipular datos.
 
 ## Registro de avances (mantener actualizado)
@@ -270,3 +399,9 @@ El siguiente paso es revisar y consolidar Game Context para entregar el alcance 
 - 2026-12-09: reconciliación de capturas validada en headless para equipo, reintento y PC, con controles de inventario inválido y aparición sin resultado observado. La integración con el puente queda en 3.2.5.
 - 2026-12-09: integración v3 de contexto y migración SQLite verificadas. Pasaron seis escenarios de mGBA por TCP de loopback y escritura en una base temporal, además de las regresiones sintéticas y headless.
 - 2026-12-09: frontend Qt verificado en dos repeticiones de captura y una carga nativa con retroceso. Se confirmó la misma evidencia de captura a ambas velocidades y el regreso a una observación parcial con un inventario inicial nuevo.
+- 2026-12-09: PR #7 fusionada en `develop` como `efc20ab`. Se inició 3.3 en `feature/nuzlocke-rules` y se validó la muerte permanente con derrota y recuperación en Emerald, TCP y SQLite.
+- 2026-12-09: zonas configurables y primera oportunidad atribuible verificadas con captura, huida e interrupciones en Emerald por TCP y SQLite.
+- 2026-12-09: decisiones de captura verificadas por TCP y SQLite. Se distinguieron una infracción en combate continuo, una reobservación tras rebobinar y una excepción shiny con un fixture preparado.
+- 2026-12-09: lector de progreso validado con el script nativo de la Medalla Piedra, carga de savestate y evidencia durable por TCP hasta SQLite.
+- 2026-12-09: límites optativos por etapa validados por TCP y SQLite. La misma subida real de nivel produjo infracción o revisión según el límite configurado.
+- 2026-12-09: cláusula de duplicados validada con el catálogo de familias de Emerald, una captura duplicada preparada y la reobservación de una captura al rebobinar.

@@ -35,6 +35,7 @@ local expected = ({
         {kind = "battle_exited", partial = true, outcome = 2, outcome_status = "observed"},
     },
     ["wild-capture"] = capture,
+    ["wild-capture-shiny-bonus"] = capture,
     ["wild-capture-alternate-ot"] = capture,
     ["wild-capture-retry"] = capture,
     ["wild-capture-to-pc"] = capture,

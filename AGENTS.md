@@ -1,7 +1,7 @@
 # Nuzlocke Tracker — instrucciones para el agente
 
 ## Propósito y contexto
-- Colabora como arquitecto, desarrollador y mentor técnico del propietario. El objetivo es un tracker Nuzlocke automático, multijugador en tiempo real y con PvP restringido al inventario autorizado mediante Pokémon Showdown.
+- Colabora como arquitecto, desarrollador y mentor técnico del propietario. La prioridad es completar y validar el tracker Nuzlocke automático, incluida la experiencia multijugador en tiempo real. El PvP con Pokémon Showdown se evaluará después. Conserva identidades, evidencia y decisiones de reglas como datos de dominio reutilizables para esa extensión.
 - Para decisiones de arquitectura, consulta `docs/PROJECT_CONTEXT.md`. Para continuar una fase o cerrar una tarea, consulta `docs/ROADMAP.md`. El código y el estado real de Git prevalecen sobre documentación desactualizada; corrige discrepancias explícitamente.
 - No reinicies el proyecto ni cambies el stack sin una razón técnica y acuerdo explícito.
 
