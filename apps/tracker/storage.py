@@ -8,8 +8,14 @@ from pathlib import Path
 from uuid import uuid4
 
 if __package__:
+    from .capture_zones import (
+        capture_opportunity, is_shiny_encounter, later_capture_decision, opening_opponent, species_families,
+    )
     from .inventory_events import _index_inventory
 else:
+    from capture_zones import (
+        capture_opportunity, is_shiny_encounter, later_capture_decision, opening_opponent, species_families,
+    )
     from inventory_events import _index_inventory
 
 
@@ -106,7 +112,7 @@ def pokemon_identity(pokemon):
     return f"{pokemon['ot_id']:08X}:{pokemon['pid']:08X}"
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 8
 
 # JSON stores only useful attributes; identity, species and location are columns.
 COMMON_FIELDS = (
@@ -173,7 +179,7 @@ class TrackerStorage:
             if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").fetchone():
                 raise ValueError("Legacy database detected. Migration required.")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION):
                 raise ValueError(f"Unsupported database version: {version}")
             self.db.executescript(SCHEMA)
             self._migrate()
@@ -188,7 +194,7 @@ class TrackerStorage:
             raise
 
     def _migrate(self):
-        """Upgrade old party-only rows without deleting identities or events."""
+        """Upgrade persisted observations and rules without changing historical evidence."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -211,16 +217,265 @@ class TrackerStorage:
                     message = json.loads(raw)
                     metadata = {k: message[k] for k in ("schema_version", "type", "game_code", "sequence")}
                     self.db.execute("UPDATE checkpoints SET payload=? WHERE run_id=?", (encode(metadata), run_id))
-            self.db.execute("""CREATE TABLE context_events (
-                session_id TEXT NOT NULL REFERENCES sessions(id),
+            if version < 3:
+                self.db.execute("""CREATE TABLE context_events (
+                    session_id TEXT NOT NULL REFERENCES sessions(id),
+                    sequence INTEGER NOT NULL,
+                    type TEXT NOT NULL,
+                    pokemon_id TEXT,
+                    occurred_at TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (session_id, sequence)
+                ) WITHOUT ROWID""")
+            if version < 4:
+                self.db.execute("""CREATE TABLE permadeath_runs (
+                    run_id TEXT PRIMARY KEY REFERENCES runs(id),
+                    enabled_at TEXT NOT NULL
+                ) WITHOUT ROWID""")
+                self.db.execute("""CREATE TABLE permadeath_deaths (
+                    run_id TEXT NOT NULL REFERENCES permadeath_runs(run_id),
+                    pokemon_id TEXT NOT NULL,
+                    event_id INTEGER NOT NULL UNIQUE REFERENCES events(id),
+                    PRIMARY KEY (run_id, pokemon_id),
+                    FOREIGN KEY (run_id, pokemon_id) REFERENCES pokemon(run_id, pokemon_id)
+                ) WITHOUT ROWID""")
+            if version < 5:
+                self.db.execute("""CREATE TABLE capture_zone_maps (
+                    run_id TEXT NOT NULL REFERENCES runs(id),
+                    map_id INTEGER NOT NULL,
+                    zone_id TEXT NOT NULL,
+                    PRIMARY KEY (run_id, map_id)
+                ) WITHOUT ROWID""")
+                self.db.execute("""CREATE TABLE capture_opportunities (
+                    run_id TEXT NOT NULL REFERENCES runs(id),
+                    zone_id TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('captured','failed','indeterminate')),
+                    session_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    PRIMARY KEY (run_id, zone_id),
+                    FOREIGN KEY (session_id, sequence) REFERENCES context_events(session_id, sequence)
+                ) WITHOUT ROWID""")
+            if version < 6:
+                self.db.execute("""CREATE TABLE capture_zone_options (
+                    run_id TEXT PRIMARY KEY REFERENCES runs(id),
+                    shiny_bonus INTEGER NOT NULL CHECK(shiny_bonus IN (0,1))
+                ) WITHOUT ROWID""")
+                self.db.execute("""CREATE TABLE capture_decisions (
+                    run_id TEXT NOT NULL REFERENCES runs(id),
+                    zone_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('violation','indeterminate','reobserved','exempt')),
+                    reason TEXT NOT NULL,
+                    PRIMARY KEY (session_id, sequence),
+                    FOREIGN KEY (session_id, sequence) REFERENCES context_events(session_id, sequence)
+                ) WITHOUT ROWID""")
+                self.db.execute("CREATE INDEX idx_capture_decisions_run ON capture_decisions(run_id,zone_id)")
+                self.db.execute("""CREATE INDEX idx_context_continuity
+                    ON context_events(session_id,sequence)
+                    WHERE type='observation_interrupted'""")
+            if version < 7:
+                self.db.execute("""CREATE TABLE level_cap_stages (
+                    run_id TEXT NOT NULL REFERENCES runs(id),
+                    badge_mask INTEGER NOT NULL CHECK(badge_mask BETWEEN 0 AND 255),
+                    league_cleared INTEGER NOT NULL CHECK(league_cleared IN (0,1)),
+                    cap INTEGER NOT NULL CHECK(cap BETWEEN 1 AND 100),
+                    PRIMARY KEY (run_id,badge_mask,league_cleared)
+                ) WITHOUT ROWID""")
+                self.db.execute("""CREATE TABLE level_cap_findings (
+                    run_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    progress_sequence INTEGER NOT NULL,
+                    inventory_sequence INTEGER NOT NULL,
+                    pokemon_id TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('violation','review')),
+                    observed_level INTEGER NOT NULL CHECK(observed_level BETWEEN 1 AND 100),
+                    cap INTEGER NOT NULL CHECK(cap BETWEEN 1 AND 100),
+                    level_event_id INTEGER REFERENCES events(id),
+                    CHECK(observed_level > cap AND (status='violation')=(level_event_id IS NOT NULL)),
+                    PRIMARY KEY (session_id,progress_sequence,inventory_sequence,pokemon_id),
+                    FOREIGN KEY (session_id,progress_sequence) REFERENCES context_events(session_id,sequence),
+                    FOREIGN KEY (run_id,pokemon_id) REFERENCES pokemon(run_id,pokemon_id)
+                ) WITHOUT ROWID""")
+                self.db.execute("CREATE INDEX idx_level_cap_findings_run ON level_cap_findings(run_id)")
+            self.db.execute("""CREATE TABLE duplicate_clause_runs (
+                run_id TEXT PRIMARY KEY REFERENCES runs(id)
+            ) WITHOUT ROWID""")
+            self.db.execute("""CREATE TABLE capture_family_claims (
+                run_id TEXT NOT NULL REFERENCES duplicate_clause_runs(run_id),
+                family_id INTEGER NOT NULL,
+                session_id TEXT NOT NULL,
                 sequence INTEGER NOT NULL,
-                type TEXT NOT NULL,
-                pokemon_id TEXT,
-                occurred_at TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                PRIMARY KEY (session_id, sequence)
+                PRIMARY KEY (run_id, family_id),
+                FOREIGN KEY (session_id, sequence) REFERENCES context_events(session_id, sequence)
+            ) WITHOUT ROWID""")
+            self.db.execute("""CREATE TABLE capture_duplicate_evidence (
+                session_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                run_id TEXT NOT NULL,
+                family_id INTEGER NOT NULL,
+                PRIMARY KEY (session_id, sequence),
+                FOREIGN KEY (session_id, sequence) REFERENCES capture_decisions(session_id, sequence),
+                FOREIGN KEY (run_id, family_id) REFERENCES capture_family_claims(run_id, family_id)
             ) WITHOUT ROWID""")
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def configure_rules(self, *, capture_zones=None, permadeath=False, level_caps=None):
+        """Apply the requested rule options together, or leave the run's policy intact."""
+        if capture_zones is None and not permadeath and level_caps is None:
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if capture_zones is not None:
+                assignments, shiny_bonus, dupes_clause = capture_zones
+                self._configure_capture_zones(assignments, shiny_bonus=shiny_bonus, dupes_clause=dupes_clause)
+            if permadeath:
+                self.db.execute("""INSERT INTO permadeath_runs(run_id,enabled_at) VALUES (?,?)
+                    ON CONFLICT(run_id) DO NOTHING""", (self.run_id, utc_now()))
+            if level_caps is not None:
+                self._configure_level_caps(level_caps)
+
+    def enable_permadeath(self):
+        """Activate permadeath prospectively and keep it enabled for this run."""
+        self.configure_rules(permadeath=True)
+
+    def get_permadeath(self, pokemon_id):
+        """Return the permanent exclusion and its evidence, if recorded."""
+        row = self.db.execute("""
+            SELECT e.id,e.session_id,e.sequence,e.occurred_at
+            FROM permadeath_deaths d JOIN events e ON e.id=d.event_id
+            WHERE d.run_id=? AND d.pokemon_id=?
+        """, (self.run_id, pokemon_id)).fetchone()
+        if row is None:
+            return None
+        event_id, session_id, sequence, occurred_at = row
+        return {"event_id": event_id, "session_id": session_id, "sequence": sequence,
+                "occurred_at": occurred_at}
+
+    def configure_capture_zones(self, assignments, *, shiny_bonus=False, dupes_clause=False):
+        self.configure_rules(capture_zones=(assignments, shiny_bonus, dupes_clause))
+
+    def _configure_capture_zones(self, assignments, *, shiny_bonus=False, dupes_clause=False):
+        """Apply a validated map policy prospectively and keep it fixed for this run."""
+        if type(shiny_bonus) is not bool:
+            raise ValueError("shiny_bonus must be a boolean")
+        if type(dupes_clause) is not bool:
+            raise ValueError("dupes_clause must be a boolean")
+        if not assignments:
+            raise ValueError("At least one capture zone is required")
+        if dupes_clause:
+            species_families(self.game_code)
+        existing = dict(self.db.execute(
+            "SELECT map_id,zone_id FROM capture_zone_maps WHERE run_id=?", (self.run_id,)))
+        if existing:
+            options = self.db.execute("SELECT shiny_bonus FROM capture_zone_options WHERE run_id=?",
+                                      (self.run_id,)).fetchone()
+            existing_dupes = self.db.execute("SELECT 1 FROM duplicate_clause_runs WHERE run_id=?",
+                                             (self.run_id,)).fetchone() is not None
+            if (existing != assignments or bool(options and options[0]) != shiny_bonus
+                    or existing_dupes != dupes_clause):
+                raise ValueError("Capture zones are already configured differently for this run")
+            return
+        self.db.executemany("INSERT INTO capture_zone_maps VALUES (?,?,?)",
+                            ((self.run_id, map_id, zone) for map_id, zone in assignments.items()))
+        self.db.execute("INSERT INTO capture_zone_options VALUES (?,?)", (self.run_id, int(shiny_bonus)))
+        if dupes_clause:
+            self.db.execute("INSERT INTO duplicate_clause_runs VALUES (?)", (self.run_id,))
+
+    def get_capture_opportunities(self):
+        """List configured zones with their first attributable result or observation gap."""
+        rows = self.db.execute("""
+            SELECT DISTINCT m.zone_id,COALESCE(o.status,'unobserved'),o.session_id,o.sequence,e.pokemon_id
+            FROM capture_zone_maps m
+            LEFT JOIN capture_opportunities o ON o.run_id=m.run_id AND o.zone_id=m.zone_id
+            LEFT JOIN context_events e ON e.session_id=o.session_id AND e.sequence=o.sequence
+            WHERE m.run_id=? ORDER BY m.zone_id
+        """, (self.run_id,))
+        return {zone: {"status": status, "session_id": session, "sequence": sequence, "pokemon_id": identity}
+                for zone, status, session, sequence, identity in rows}
+
+    def get_capture_decisions(self):
+        """Return capture rule decisions and their durable evidence references."""
+        rows = self.db.execute("""
+            SELECT d.zone_id,d.session_id,d.sequence,e.pokemon_id,d.status,d.reason,
+                   o.session_id,o.sequence,x.family_id,f.session_id,f.sequence
+            FROM capture_decisions d
+            JOIN context_events e ON e.session_id=d.session_id AND e.sequence=d.sequence
+            JOIN sessions s ON s.id=d.session_id
+            LEFT JOIN capture_duplicate_evidence x ON x.session_id=d.session_id AND x.sequence=d.sequence
+            LEFT JOIN capture_family_claims f ON f.run_id=x.run_id AND f.family_id=x.family_id
+            LEFT JOIN capture_opportunities o ON o.run_id=d.run_id AND o.zone_id=d.zone_id
+                                                AND d.status!='exempt' AND x.family_id IS NULL
+            WHERE d.run_id=? ORDER BY s.rowid,d.sequence
+        """, (self.run_id,))
+        decisions = []
+        for row in rows:
+            zone, session, sequence, identity, status, reason, first_session, first_sequence, family, source, source_seq = row
+            decision = {"zone_id": zone, "session_id": session, "sequence": sequence, "pokemon_id": identity,
+                        "status": status, "reason": reason, "first_session_id": first_session,
+                        "first_sequence": first_sequence}
+            if family is not None:
+                decision.update(family_id=family, family_capture_session_id=source, family_capture_sequence=source_seq)
+            decisions.append(decision)
+        return decisions
+
+    def get_level_cap_stages(self):
+        rows = self.db.execute(
+            "SELECT badge_mask,league_cleared,cap FROM level_cap_stages WHERE run_id=?", (self.run_id,))
+        return {(mask, bool(cleared)): cap for mask, cleared, cap in rows}
+
+    def configure_level_caps(self, stages):
+        self.configure_rules(level_caps=stages)
+
+    def _configure_level_caps(self, stages):
+        """Apply validated stage caps prospectively and keep them fixed for the run."""
+        if not stages:
+            raise ValueError("At least one level cap stage is required")
+        existing = self.get_level_cap_stages()
+        if existing:
+            if existing != stages:
+                raise ValueError("Level caps are already configured differently for this run")
+            return
+        self.db.executemany("INSERT INTO level_cap_stages VALUES (?,?,?,?)",
+                            ((self.run_id, mask, cleared, cap) for (mask, cleared), cap in stages.items()))
+
+    def get_level_cap_findings(self):
+        """Return rule decisions and their inventory and progress evidence references."""
+        rows = self.db.execute("""
+            SELECT f.status,f.pokemon_id,f.observed_level,f.cap,f.session_id,f.progress_sequence,
+                   f.inventory_sequence,f.level_event_id
+            FROM level_cap_findings f JOIN sessions s ON s.id=f.session_id
+            WHERE f.run_id=? ORDER BY s.rowid,f.progress_sequence,f.inventory_sequence,f.pokemon_id
+        """, (self.run_id,))
+        fields = ("status", "pokemon_id", "level", "cap", "session_id", "progress_sequence",
+                  "inventory_sequence", "level_event_id")
+        return [dict(zip(fields, row)) for row in rows]
+
+    def _insert_level_cap_findings(self, session_id, findings, level_event_ids):
+        self.db.executemany("""INSERT INTO level_cap_findings (
+                run_id,session_id,progress_sequence,inventory_sequence,pokemon_id,status,
+                observed_level,cap,level_event_id) VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(session_id,progress_sequence,inventory_sequence,pokemon_id) DO NOTHING""",
+            ((self.run_id, session_id, finding.progress_sequence, finding.inventory_sequence,
+              finding.pokemon_id, finding.status, finding.level, finding.cap,
+              level_event_ids[finding.pokemon_id] if finding.status == "violation" else None)
+             for finding in findings))
+
+    def get_progress(self):
+        """Return the latest durable progress and whether its observation is still valid."""
+        row = self.db.execute("""
+            SELECT e.session_id,e.sequence,e.payload,s.ended_at IS NULL AND NOT EXISTS (
+                SELECT 1 FROM context_events loss WHERE loss.session_id=e.session_id
+                AND loss.sequence>e.sequence AND loss.type IN ('observation_interrupted','progress_unavailable')
+            )
+            FROM context_events e JOIN sessions s ON s.id=e.session_id
+            WHERE s.run_id=? AND e.type='progress_observed'
+            ORDER BY s.rowid DESC,e.sequence DESC LIMIT 1
+        """, (self.run_id,)).fetchone()
+        if row is None:
+            return None
+        session, sequence, raw, current = row
+        return dict(json.loads(raw), session_id=session, sequence=sequence, current=bool(current))
 
     def start_session(self):
         session_id = str(uuid4())
@@ -245,13 +500,114 @@ class TrackerStorage:
         self.db.execute("INSERT INTO context_events VALUES (?,?,?,?,?,?)",
                         (session_id, sequence, kind, pokemon_id, timestamp, encode(data)))
 
+        observation = capture_opportunity(kind, data)
+        if observation is None:
+            return None
+        map_id, status = observation
+        if status == "captured" and pokemon_id is None:
+            raise ValueError("A confirmed capture requires a Pokemon identity")
+        row = self.db.execute("""
+            SELECT m.zone_id,COALESCE(c.shiny_bonus,0),d.run_id IS NOT NULL
+            FROM capture_zone_maps m
+            LEFT JOIN capture_zone_options c ON c.run_id=m.run_id
+            LEFT JOIN duplicate_clause_runs d ON d.run_id=m.run_id
+            WHERE m.run_id=? AND m.map_id=?
+        """, (self.run_id, map_id)).fetchone()
+        if row is None:
+            return None
+        zone, shiny_bonus, dupes_clause = row
+        family = None
+        if dupes_clause:
+            species = opening_opponent(kind, data)["species"]
+            family = species_families(self.game_code).get(str(species))
+        if shiny_bonus and is_shiny_encounter(kind, data):
+            if status == "captured":
+                self._claim_capture_family(family, session_id, sequence)
+                return self._record_capture_decision(session_id, sequence, zone, "exempt", "shiny_bonus")
+            return None
+        if dupes_clause:
+            if family is None:
+                status = "indeterminate"
+            else:
+                claimant = self.db.execute("""
+                    SELECT e.pokemon_id FROM capture_family_claims f JOIN context_events e
+                    ON e.session_id=f.session_id AND e.sequence=f.sequence
+                    WHERE f.run_id=? AND f.family_id=?
+                """, (self.run_id, family)).fetchone()
+                if claimant:
+                    return self._assess_duplicate(
+                        session_id, sequence, zone, family, status, pokemon_id, claimant[0])
+
+        result = self.db.execute("""INSERT INTO capture_opportunities
+            (run_id,zone_id,status,session_id,sequence) VALUES (?,?,?,?,?)
+            ON CONFLICT(run_id,zone_id) DO NOTHING""",
+            (self.run_id, zone, status, session_id, sequence))
+        if result.rowcount:
+            if status == "captured":
+                self._claim_capture_family(family, session_id, sequence)
+            return "opportunity", zone, status
+        if status == "captured":
+            return self._assess_later_capture(session_id, sequence, zone, data["battle"], pokemon_id)
+
+    def _claim_capture_family(self, family, session_id, sequence):
+        if family is not None:
+            self.db.execute("""INSERT INTO capture_family_claims VALUES (?,?,?,?)
+                ON CONFLICT(run_id,family_id) DO NOTHING""",
+                (self.run_id, family, session_id, sequence))
+
+    def _assess_duplicate(self, session_id, sequence, zone, family, status, pokemon_id, prior_identity):
+        decision, reason = "exempt", "duplicate_encounter"
+        if status == "captured":
+            reobserved = pokemon_id == prior_identity or self.db.execute("""
+                SELECT 1 FROM capture_decisions d
+                JOIN context_events e ON e.session_id=d.session_id AND e.sequence=d.sequence
+                WHERE d.run_id=? AND d.reason='duplicate_capture' AND e.pokemon_id=? LIMIT 1
+            """, (self.run_id, pokemon_id)).fetchone() is not None
+            if reobserved:
+                decision, reason = "reobserved", "duplicate_reobserved"
+            else:
+                decision, reason = "violation", "duplicate_capture"
+        self._record_capture_decision(session_id, sequence, zone, decision, reason)
+        self.db.execute("INSERT INTO capture_duplicate_evidence VALUES (?,?,?,?)",
+                        (session_id, sequence, self.run_id, family))
+        return "duplicate", zone, decision
+
+    def _record_capture_decision(self, session_id, sequence, zone, status, reason):
+        self.db.execute("""INSERT INTO capture_decisions
+            (run_id,zone_id,session_id,sequence,status,reason) VALUES (?,?,?,?,?,?)""",
+            (self.run_id, zone, session_id, sequence, status, reason))
+        return "decision", zone, status
+
+    def _assess_later_capture(self, session_id, sequence, zone, battle, pokemon_id):
+        first_status, first_session, first_sequence, first_identity, raw = self.db.execute("""
+            SELECT o.status,o.session_id,o.sequence,e.pokemon_id,e.payload
+            FROM capture_opportunities o
+            JOIN context_events e ON e.session_id=o.session_id AND e.sequence=o.sequence
+            WHERE o.run_id=? AND o.zone_id=?
+        """, (self.run_id, zone)).fetchone()
+        identity_reobserved = first_identity == pokemon_id or self.db.execute("""
+            SELECT 1 FROM capture_decisions d
+            JOIN context_events e ON e.session_id=d.session_id AND e.sequence=d.sequence
+            WHERE d.run_id=? AND d.zone_id=? AND e.pokemon_id=? LIMIT 1
+        """, (self.run_id, zone, pokemon_id)).fetchone() is not None
+        continuous = False
+        if (not identity_reobserved and first_status != "indeterminate"
+                and first_session == session_id and not battle["partial"]):
+            first_battle = json.loads(raw)["battle"]
+            continuous = battle["first_frame"] > first_battle["frame"] and self.db.execute("""
+                SELECT 1 FROM context_events WHERE session_id=? AND sequence>? AND sequence<?
+                AND type='observation_interrupted' LIMIT 1
+            """, (session_id, first_sequence, sequence)).fetchone() is None
+        status, reason = later_capture_decision(first_status, identity_reobserved, continuous)
+        return self._record_capture_decision(session_id, sequence, zone, status, reason)
+
     def record_context_event(self, session_id, sequence, kind, data, pokemon_id=None):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if self.db.execute("SELECT 1 FROM sessions WHERE id=? AND run_id=? AND ended_at IS NULL",
                                (session_id, self.run_id)).fetchone() is None:
                 raise ValueError("Invalid or closed session")
-            self._insert_context_event(session_id, sequence, kind, data, pokemon_id, utc_now())
+            return self._insert_context_event(session_id, sequence, kind, data, pokemon_id, utc_now())
 
     def end_session(self, session_id, context_end=None):
         with self.db:
@@ -260,9 +616,9 @@ class TrackerStorage:
                                     (timestamp, session_id, self.run_id))
             if ended.rowcount and context_end is not None:
                 sequence, data = context_end
-                self._insert_context_event(session_id, sequence, "observation_interrupted", data, None, timestamp)
+                return self._insert_context_event(session_id, sequence, "observation_interrupted", data, None, timestamp)
 
-    def record(self, session_id, message, events):
+    def record(self, session_id, message, events, *, level_findings=()):
         if message["game_code"] != self.game_code:
             raise ValueError("Snapshot game mismatch")
         version = message.get("schema_version")
@@ -320,16 +676,34 @@ class TrackerStorage:
                     (self.run_id, identity, p["species"], int(kind == "party"),
                      encode(compact_data(p, kind)), timestamp, timestamp,
                      kind, kind, loc.get("box"), loc["slot"]))
+            level_event_ids = {}
             for index, event in enumerate(events):
                 if event["sequence"] != sequence:
                     raise ValueError("Event sequence mismatch")
                 if not persist_event(event):
                     continue
-                self.db.execute("""INSERT INTO events
+                cursor = self.db.execute("""INSERT INTO events
                     (session_id,sequence,event_index,type,pokemon_id,occurred_at,payload)
                     VALUES (?,?,?,?,?,?,?)""",
                     (session_id, sequence, index, event["type"], event.get("pokemon_id"), timestamp, encode(event)))
+                if level_findings and event["type"] == "POKEMON_LEVEL_CHANGED":
+                    level_event_ids[event["pokemon_id"]] = cursor.lastrowid
+                # Only the paired context stream signals frame and inventory discontinuities.
+                if version == 2 and event["type"] == "POKEMON_FAINTED":
+                    identity = event["pokemon_id"]
+                    entry = current.get(identity)
+                    if (entry is None or entry["location"]["type"] != "party"
+                            or entry["pokemon"]["hp"] != 0):
+                        raise ValueError("Faint evidence must refer to an observed party Pokemon with zero HP")
+                    self.db.execute("""INSERT INTO permadeath_deaths (run_id,pokemon_id,event_id)
+                        SELECT run_id,?,? FROM permadeath_runs WHERE run_id=?
+                        AND EXISTS (SELECT 1 FROM context_events
+                                    WHERE session_id=? AND sequence=0 AND type='context_started')
+                        ON CONFLICT(run_id,pokemon_id) DO NOTHING""",
+                        (identity, cursor.lastrowid, self.run_id, session_id))
                 saved_events += 1
+            if level_findings:
+                self._insert_level_cap_findings(session_id, level_findings, level_event_ids)
             metadata = {k: message[k] for k in ("schema_version", "type", "game_code", "sequence")}
             self.db.execute("""INSERT INTO checkpoints(run_id,session_id,sequence,updated_at,payload)
                 VALUES (?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET

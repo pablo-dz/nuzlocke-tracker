@@ -43,17 +43,19 @@ function M.new(player_ot)
 
     local function observe(state, inventory, at)
         if inventory == false then
-            state.problem = "invalid_inventory"
+            state.problem = state.problem or "invalid_inventory"
             return
         end
-        if not inventory or state.problem then return end
+        -- A clean baseline can still be established after an invalid opening read.
+        -- Once the baseline exists, a gap can hide the appearance or removal.
+        if not inventory or (state.problem and (state.baseline or state.problem ~= "invalid_inventory")) then return end
 
         local match = find_match(inventory, state.rival, player_ot)
         if not state.baseline then
             if match then
                 state.problem = "already_present"
             else
-                state.baseline = true
+                state.baseline, state.problem = true, nil
             end
         end
         if match then

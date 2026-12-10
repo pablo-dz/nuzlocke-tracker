@@ -134,6 +134,24 @@ def capture_result(data, inventory):
     return result, identity
 
 
+def progress_event(previous, sample, frame):
+    """Project a changed field observation without inferring how a badge was earned."""
+    if sample is False:
+        if previous is not None:
+            return "progress_unavailable", {"frame": frame}
+        return None
+    if sample == previous:
+        return None
+    if previous is None:
+        transition = "baseline"
+    elif (previous["badge_mask"] & ~sample["badge_mask"]
+          or previous["league_cleared"] and not sample["league_cleared"]):
+        transition = "regressed"
+    else:
+        transition = "changed"
+    return "progress_observed", dict(sample, frame=frame, transition=transition)
+
+
 def validate_context(message, inventory):
     """Return the sequence, kind, compact data and optional captured identity."""
     if (type(message.get("schema_version")) is not int or message["schema_version"] != 3
@@ -148,6 +166,18 @@ def validate_context(message, inventory):
         frame = _integer(data, "frame", 0, FRAME)
         active = boolean(data.get("active"))
         result = {"frame": frame, "active": active}
+        if "progress" in data:
+            if active:
+                raise ValueError("Progress observations require a field sample")
+            progress = data["progress"]
+            if progress is False:
+                result["progress"] = False
+            else:
+                progress = record(progress)
+                result["progress"] = {
+                    "badge_mask": _integer(progress, "badge_mask", 0, 255),
+                    "league_cleared": boolean(progress.get("league_cleared")),
+                }
         if active:
             start = _integer(data, "first_frame", 0, frame)
             result.update(first_frame=start, partial=boolean(data.get("partial")),

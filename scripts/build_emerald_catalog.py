@@ -185,6 +185,37 @@ def read_locations(path):
     return result
 
 
+def read_species_families(path, species):
+    """Group Emerald species by the undirected edges in its evolution table."""
+    playable = {name: identifier for name, identifier in species.items() if 0 < identifier < 412}
+    neighbors = {identifier: set() for identifier in playable.values()}
+    text = path.read_text(encoding="utf-8")
+    sections = re.split(r"\[(SPECIES_[A-Z0-9_]+)\]\s*=\s*\{", text)
+    for origin, body in zip(sections[1::2], sections[2::2]):
+        targets = re.findall(r"\{\s*EVO_[A-Z0-9_]+\s*,[^,{}]+,\s*(SPECIES_[A-Z0-9_]+)\s*\}", body)
+        if not targets or body.count("EVO_") != len(targets):
+            raise ValueError(f"Could not fully read evolutions for {origin}")
+        for target in targets:
+            first, second = playable[origin], playable[target]
+            neighbors[first].add(second)
+            neighbors[second].add(first)
+
+    families = {}
+    for identifier in sorted(neighbors):
+        if str(identifier) in families:
+            continue
+        pending = [identifier]
+        while pending:
+            member = pending.pop()
+            if str(member) in families:
+                continue
+            families[str(member)] = identifier
+            pending.extend(neighbors[member])
+    if len(families) != 386 or len(sections) < 3:
+        raise ValueError("Incomplete evolution families")
+    return families
+
+
 def build_catalog(source):
 
     constants = source / "include/constants"
@@ -247,6 +278,7 @@ def build_catalog(source):
         "abilities": build_names(abilities, "ABILITY_"),
         "items": build_names(items, "ITEM_"),
         "species_abilities": species_abilities,
+        "species_families": read_species_families(source / "src/data/pokemon/evolution.h", species),
         "locations": locations
     }
 
