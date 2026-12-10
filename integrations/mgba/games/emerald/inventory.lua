@@ -60,9 +60,7 @@ end
 
 -- Read the observed inventory
 
-local function read_inventory()
-
-    local party = party_reader.read_party()
+local function read_with_party(party)
 
     if not party then
         return nil, "Invalid party reading"
@@ -92,5 +90,6 @@ end
 -- Public interface
 
 return {
-    read_inventory = read_inventory
+    read_inventory = function() return read_with_party(party_reader.read_party()) end,
+    read_with_party = read_with_party,
 }

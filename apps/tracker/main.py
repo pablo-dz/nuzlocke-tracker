@@ -13,10 +13,12 @@ from pathlib import Path
 
 if __package__:
     from .events import PartyEventDetector
+    from .game_context import validate_context
     from .inventory_events import InventoryEventDetector
     from .storage import TrackerStorage
 else:
     from events import PartyEventDetector
+    from game_context import validate_context
     from inventory_events import InventoryEventDetector
     from storage import TrackerStorage
 
@@ -25,6 +27,7 @@ PORT = 8765
 INVENTORY_PORT = 8766
 MAX_MESSAGE_SIZE = 65536
 MAX_INVENTORY_MESSAGE_SIZE = 512 * 1024
+MAX_CONTEXT_MESSAGE_SIZE = 4096
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATABASE_PATH = PROJECT_ROOT / ".local" / "tracker.sqlite3"
@@ -146,12 +149,19 @@ def handle_connection(connection, storage):
 
 
 def handle_inventory_connection(connection, storage=None):
-    """Process one protocol v2 session, optionally persisting its compact state."""
+    """Process inventory v2 and optional context v3 on one connection."""
     detector = InventoryEventDetector(storage.get_known_locations() if storage else None)
     session_id = storage.start_session() if storage else None
     total_bytes = 0
     received = 0
     accepted = 0
+    context_sequence = 0
+    context_count = 0
+    context_bytes = 0
+    context_seen = False
+    current_context = None
+    end_reason = "transport_closed"
+    end_details = {}
     if storage:
         print(f"[INVENTORY] Persistent session started: {session_id}", flush=True)
     else:
@@ -160,6 +170,42 @@ def handle_inventory_connection(connection, storage=None):
         for message, size in read_messages(connection, MAX_INVENTORY_MESSAGE_SIZE):
             received += 1
             total_bytes += size
+            if message.get("type") == "game_context":
+                context_seen = True
+                context_count += 1
+                context_bytes += size
+                try:
+                    if size > MAX_CONTEXT_MESSAGE_SIZE:
+                        raise ValueError("Context message too large")
+                    sequence, kind, data, identity = validate_context(message, detector.previous)
+                    if sequence != context_sequence + 1:
+                        end_reason = "context_sequence_gap"
+                        end_details["received"] = sequence
+                        raise ValueError(f"Expected context sequence {context_sequence + 1}, got {sequence}")
+                    if context_sequence == 0 and storage:
+                        storage.record_context_event(session_id, 0, "context_started", {})
+                    if kind == "context_state":
+                        current_context = data
+                    else:
+                        if storage:
+                            storage.record_context_event(session_id, sequence, kind, data, identity)
+                        if kind in ("observation_interrupted", "inventory_invalid"):
+                            detector.previous = None
+                        if kind == "observation_interrupted":
+                            current_context = None
+                    context_sequence = sequence
+                    print(f"[CONTEXT] {kind} | {json.dumps(data, sort_keys=True)}", flush=True)
+                except (ValueError, KeyError, TypeError) as error:
+                    if end_reason == "transport_closed":
+                        end_reason = "invalid_context"
+                    print(f"[ERROR] Invalid context: {error}", flush=True)
+                    break
+                except sqlite3.Error as error:
+                    end_reason = "database_error"
+                    print(f"[ERROR] Database write failed: {error}", flush=True)
+                    break
+                continue
+
             old_sequence = detector.last_sequence
             candidate = copy(detector)
             try:
@@ -170,8 +216,12 @@ def handle_inventory_connection(connection, storage=None):
                 saved = storage.record(session_id, message, events) if storage else None
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 print(f"[ERROR] Invalid inventory: {error}", flush=True)
+                if context_seen:
+                    end_reason = "invalid_inventory_message"
+                    break
                 continue
             except sqlite3.Error as error:
+                end_reason = "database_error"
                 # Fail closed on I/O errors; do not silently lose critical events.
                 print(f"[ERROR] Database write failed: {error}", flush=True)
                 break
@@ -188,8 +238,20 @@ def handle_inventory_connection(connection, storage=None):
             if storage:
                 print(f"[DB] State updated | Detected: {len(events)} | Persisted: {saved}", flush=True)
     finally:
+        context_end = None
+        if context_seen:
+            if current_context:
+                end_details["last_context_frame"] = current_context["frame"]
+                if current_context["active"]:
+                    end_details["first_frame"] = current_context["first_frame"]
+            context_end = (context_sequence + 1, dict(end_details, reason=end_reason))
+            print(f"[CONTEXT] observation_interrupted | {end_reason}", flush=True)
+            print(f"[CONTEXT] JSON messages: {context_count} | JSON bytes: {context_bytes}", flush=True)
         if storage:
-            storage.end_session(session_id)
+            try:
+                storage.end_session(session_id, context_end)
+            except sqlite3.Error as error:
+                print(f"[ERROR] Could not close database session: {error}", flush=True)
         print(f"[INVENTORY] Session ended | JSON messages: {received} | "
               f"Accepted: {accepted} | JSON bytes: {total_bytes}", flush=True)
 

@@ -1,0 +1,89 @@
+-- Project Emerald observations onto the independently sequenced context stream.
+local encounter = require("games.emerald.encounter")
+local capture = require("games.emerald.capture")
+
+local SAVE_BLOCK_2_PTR = 0x03005D90
+local TRAINER_ID = 0x0A
+local EWRAM_START, EWRAM_END = 0x02000000, 0x02040000
+
+local function read_player_ot(core)
+    local base = core:read32(SAVE_BLOCK_2_PTR)
+    if base < EWRAM_START or base % 4 ~= 0 or base + TRAINER_ID + 4 > EWRAM_END then return end
+    local id = core:readRange(base + TRAINER_ID, 4)
+    if id and #id == 4 and core:read32(SAVE_BLOCK_2_PTR) == base then
+        return string.unpack("<I4", id)
+    end
+end
+
+local M = {}
+
+function M.new(core, send)
+    local reader = encounter.new(core)
+    local reconciler, player_ot = capture.new(nil), nil
+    local sequence = 0
+    local last_state
+    local bridge = {}
+
+    local function emit(kind, data)
+        if send({schema_version = 3, type = "game_context", game_code = "BPEE",
+                sequence = sequence + 1, kind = kind, data = data}) then
+            sequence = sequence + 1
+        end
+    end
+
+    local function signal_loss(event)
+        last_state = nil
+        emit("observation_interrupted", event)
+    end
+
+    function bridge.interrupt(reason)
+        local event = reader.interrupt(reason)
+        local result = reconciler.update(core:currentFrame(), nil, nil, event)
+        if result then emit("encounter_result", result) end
+        reconciler, player_ot = capture.new(nil), nil
+        signal_loss(event)
+    end
+
+    function bridge.update(sample_inventory)
+        local at = core:currentFrame()
+        local first, second = reader.update()
+        local gap = first and first.kind == "observation_interrupted"
+        if gap then
+            local result = reconciler.update(at, nil, nil, first)
+            if result then emit("encounter_result", result) end
+            reconciler, player_ot = capture.new(nil), nil
+            signal_loss(first)
+            first, second = second, nil
+        end
+
+        local sample = reader.current()
+        if sample and sample.active and sample.encounter.battle_type == "wild" and player_ot == nil then
+            player_ot = read_player_ot(core)
+            if player_ot ~= nil then reconciler = capture.new(player_ot) end
+        end
+
+        local inventory = sample_inventory(gap)
+        local result = reconciler.update(at, sample, inventory, first, second)
+        if result then emit("encounter_result", result) end
+        if not sample then return end
+
+        local current = sample.encounter
+        local previous = last_state and last_state.encounter
+        if last_state and sample.active == last_state.active
+            and (not current or (current.status == previous.status and current.map_id == previous.map_id)) then
+            return
+        end
+        last_state = {frame = at, active = sample.active, first_frame = sample.first_frame,
+                      partial = sample.partial, encounter = current}
+        emit("context_state", last_state)
+    end
+
+    function bridge.inventory_invalid()
+        -- Battle observation continues; only the physical inventory stream lost continuity.
+        emit("inventory_invalid", {frame = core:currentFrame()})
+    end
+
+    return bridge
+end
+
+return M
