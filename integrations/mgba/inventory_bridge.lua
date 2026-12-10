@@ -1,15 +1,16 @@
 -- Nuzlocke Tracker
--- Experimental inventory TCP bridge (protocol v2)
+-- Inventory v2 and game context v3 over one local connection.
 
 local party_reader = require("games.emerald.party")
 local emerald = require("games.emerald.inventory")
 local json = require("lib.json")
 
 local HOST = "127.0.0.1"
-local PORT = 8766
+local PORT = ... or 8766
 local SCAN_INTERVAL = 30
 local STATS_INTERVAL = 600
 
+local context
 local sequence = 0
 local frames_since_scan = SCAN_INTERVAL
 local previous_party = nil
@@ -31,6 +32,8 @@ if game_code ~= "BPEE" then
     error("Unsupported ROM: " .. game_code)
 end
 
+if nuzlocke_inventory_close then nuzlocke_inventory_close() end
+
 local client, err = socket.connect(HOST, PORT)
 if not client then
     error("Connection failed: " .. tostring(err))
@@ -38,6 +41,7 @@ end
 connected = true
 
 local function send_message(message)
+    if not connected then return false end
     local remaining = json.encode(message) .. "\n"
     while #remaining > 0 do
         local sent, send_err = client:send(remaining)
@@ -52,7 +56,20 @@ local function send_message(message)
     return true
 end
 
+if require("games.emerald.battle").supports(emu) then
+    context = require("context_bridge").new(emu, send_message)
+end
+
+local function forget_inventory()
+    previous_party, previous_snapshot = nil, nil
+    frames_since_scan = SCAN_INTERVAL
+end
+
 local function report_invalid(err)
+    if context and previous_error == nil then
+        context.inventory_invalid()
+        forget_inventory()
+    end
     invalid_reads = invalid_reads + 1
     local message = tostring(err or "Invalid inventory")
     if message ~= previous_error then
@@ -61,14 +78,14 @@ local function report_invalid(err)
     end
 end
 
-local function scan_inventory()
+local function scan_inventory(party, party_json)
     frames_since_scan = 0
     scans = scans + 1
 
-    local inventory, read_error = emerald.read_inventory()
+    local inventory, read_error = emerald.read_with_party(party)
     if not inventory then
         report_invalid(read_error)
-        return
+        return false
     end
 
     if previous_error then
@@ -76,10 +93,10 @@ local function scan_inventory()
         previous_error = nil
     end
 
-    previous_party = json.encode(inventory.party)
+    previous_party = party_json
     local snapshot = json.encode(inventory)
     if snapshot == previous_snapshot then
-        return
+        return inventory
     end
 
     local message = {
@@ -101,6 +118,20 @@ local function scan_inventory()
             #inventory.party + #inventory.storage
         ))
     end
+    return inventory
+end
+
+local function sample_inventory(gap)
+    if gap then forget_inventory() end
+    local party = party_reader.read_party()
+    if not party then
+        report_invalid("Invalid party reading")
+        return false
+    end
+    local party_json = json.encode(party)
+    if party_json ~= previous_party or previous_error ~= nil or frames_since_scan >= SCAN_INTERVAL then
+        return scan_inventory(party, party_json)
+    end
 end
 
 local function update()
@@ -109,15 +140,10 @@ local function update()
     frames = frames + 1
     frames_since_scan = frames_since_scan + 1
 
-    local party = party_reader.read_party()
-    if not party then
-        report_invalid("Invalid party reading")
+    if context then
+        context.update(sample_inventory)
     else
-        local changed = json.encode(party) ~= previous_party
-        if changed or previous_error ~= nil
-            or frames_since_scan >= SCAN_INTERVAL then
-            scan_inventory()
-        end
+        sample_inventory()
     end
 
     if frames >= STATS_INTERVAL then
@@ -132,12 +158,30 @@ local function update()
     end
 end
 
-if nuzlocke_inventory_callback ~= nil then
-    callbacks:remove(nuzlocke_inventory_callback)
-end
-nuzlocke_inventory_callback = callbacks:add("frame", update)
+local frame_callback = callbacks:add("frame", update)
+local reset_callback
 
-console:log("[INVENTORY BRIDGE] Protocol version 2")
+if context then
+    -- mGBA v0.10.5 exposes reset; callers that load a state can signal the load here.
+    nuzlocke_inventory_interrupt = function(reason)
+        if connected then
+            context.interrupt(reason or "savestate_loaded")
+            forget_inventory()
+        end
+    end
+    reset_callback = callbacks:add("reset", function() nuzlocke_inventory_interrupt("reset") end)
+end
+
+nuzlocke_inventory_close = function()
+    callbacks:remove(frame_callback)
+    if reset_callback then callbacks:remove(reset_callback) end
+    if connected then client:close() end
+    connected = false
+    nuzlocke_inventory_interrupt = nil
+    nuzlocke_inventory_close = nil
+end
+
+console:log(context and "[INVENTORY BRIDGE] Inventory v2 | Context v3" or "[INVENTORY BRIDGE] Inventory v2")
 console:log("[INVENTORY BRIDGE] Party: every frame | PC: adaptive")
 
-scan_inventory()
+update()

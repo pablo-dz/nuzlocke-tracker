@@ -23,7 +23,7 @@ local NATURES = {
 
 -- Decrypt Pokemon substructures and validate checksum
 
-local function decrypt_pokemon(address, pid, ot_id)
+local function decrypt_pokemon(address, pid, ot_id, core)
     local key = (pid ~ ot_id) & 0xFFFFFFFF
     local order = ORDERS[(pid % 24) + 1]
 
@@ -37,7 +37,7 @@ local function decrypt_pokemon(address, pid, ot_id)
         for j = 0, 2 do
             local offset = 0x20 + i * 12 + j * 4
 
-            local encrypted = emu:read32(
+            local encrypted = core:read32(
                 address + offset
             )
 
@@ -54,7 +54,7 @@ local function decrypt_pokemon(address, pid, ot_id)
         blocks[block_name] = words
     end
 
-    local expected = emu:read16(address + 0x1C)
+    local expected = core:read16(address + 0x1C)
 
     if (checksum & 0xFFFF) ~= expected then
         return nil
@@ -66,12 +66,13 @@ end
 
 -- Read the common 80-byte Pokemon structure
 
-local function read_box_pokemon(address)
-    local pid = emu:read32(address)
-    local ot_id = emu:read32(address + 0x04)
+local function read_box_pokemon(address, core)
+    core = core or emu
+    local pid = core:read32(address)
+    local ot_id = core:read32(address + 0x04)
 
     local blocks = decrypt_pokemon(
-        address, pid, ot_id
+        address, pid, ot_id, core
     )
 
     if not blocks then

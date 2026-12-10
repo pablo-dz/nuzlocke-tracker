@@ -7,16 +7,16 @@ local MAP_GROUP_OFFSET = 0x04
 local REQUIRED_FRAMES = 3
 
 -- Call once per emulated frame. A valid range is not proof of a loaded save.
-local function read_raw()
-    local base = emu:read32(SAVE_BLOCK_1_PTR)
+local function read_raw(core)
+    local base = core:read32(SAVE_BLOCK_1_PTR)
     if base < EWRAM_START or base % 4 ~= 0
         or base + MAP_GROUP_OFFSET + 2 > EWRAM_END then
         return nil, nil, "invalid_pointer"
     end
 
     -- GBA is little-endian: low byte = group, high byte = number.
-    local raw = emu:read16(base + MAP_GROUP_OFFSET)
-    if emu:read32(SAVE_BLOCK_1_PTR) ~= base then
+    local raw = core:read16(base + MAP_GROUP_OFFSET)
+    if core:read32(SAVE_BLOCK_1_PTR) ~= base then
         return nil, nil, "pointer_changed"
     end
 
@@ -29,7 +29,7 @@ local function read_raw()
     return (group << 8) | number, base
 end
 
-function M.new()
+function M.new(core)
     local candidate_id, candidate_base
     local count = 0
     local reader = {}
@@ -42,7 +42,7 @@ function M.new()
     -- Returns map_id, status, raw_map_id, pointer.
     -- Never return a stale map as a current observation.
     function reader.update()
-        local map_id, base, err = read_raw()
+        local map_id, base, err = read_raw(core or emu)
         if map_id == nil then
             reader.reset()
             return nil, err

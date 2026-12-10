@@ -106,7 +106,7 @@ def pokemon_identity(pokemon):
     return f"{pokemon['ot_id']:08X}:{pokemon['pid']:08X}"
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # JSON stores only useful attributes; identity, species and location are columns.
 COMMON_FIELDS = (
@@ -173,7 +173,7 @@ class TrackerStorage:
             if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").fetchone():
                 raise ValueError("Legacy database detected. Migration required.")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, SCHEMA_VERSION):
+            if version not in (0, 1, 2, SCHEMA_VERSION):
                 raise ValueError(f"Unsupported database version: {version}")
             self.db.executescript(SCHEMA)
             self._migrate()
@@ -194,22 +194,32 @@ class TrackerStorage:
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
             if version == SCHEMA_VERSION:
                 return
-            # The original schema used user_version=0.
-            self.db.execute("ALTER TABLE pokemon ADD COLUMN location_type TEXT NOT NULL DEFAULT 'unknown' CHECK(location_type IN ('party','box','unknown'))")
-            self.db.execute("ALTER TABLE pokemon ADD COLUMN last_known_type TEXT NOT NULL DEFAULT 'party' CHECK(last_known_type IN ('party','box'))")
-            self.db.execute("ALTER TABLE pokemon ADD COLUMN box_index INTEGER CHECK(box_index BETWEEN 1 AND 14)")
-            self.db.execute("ALTER TABLE pokemon ADD COLUMN slot_index INTEGER CHECK(slot_index BETWEEN 1 AND 30)")
-            rows = self.db.execute("SELECT run_id,pokemon_id,in_party,current_data FROM pokemon").fetchall()
-            for run_id, identity, in_party, raw in rows:
-                p = json.loads(raw)
-                self.db.execute("""UPDATE pokemon SET location_type=?, slot_index=?, current_data=?
-                    WHERE run_id=? AND pokemon_id=?""",
-                    ("party" if in_party else "unknown", p["slot"],
-                     encode(compact_data(p, "party")), run_id, identity))
-            for run_id, raw in self.db.execute("SELECT run_id,payload FROM checkpoints").fetchall():
-                message = json.loads(raw)
-                metadata = {k: message[k] for k in ("schema_version", "type", "game_code", "sequence")}
-                self.db.execute("UPDATE checkpoints SET payload=? WHERE run_id=?", (encode(metadata), run_id))
+            if version in (0, 1):
+                # The original schema used user_version=0.
+                self.db.execute("ALTER TABLE pokemon ADD COLUMN location_type TEXT NOT NULL DEFAULT 'unknown' CHECK(location_type IN ('party','box','unknown'))")
+                self.db.execute("ALTER TABLE pokemon ADD COLUMN last_known_type TEXT NOT NULL DEFAULT 'party' CHECK(last_known_type IN ('party','box'))")
+                self.db.execute("ALTER TABLE pokemon ADD COLUMN box_index INTEGER CHECK(box_index BETWEEN 1 AND 14)")
+                self.db.execute("ALTER TABLE pokemon ADD COLUMN slot_index INTEGER CHECK(slot_index BETWEEN 1 AND 30)")
+                rows = self.db.execute("SELECT run_id,pokemon_id,in_party,current_data FROM pokemon").fetchall()
+                for run_id, identity, in_party, raw in rows:
+                    p = json.loads(raw)
+                    self.db.execute("""UPDATE pokemon SET location_type=?, slot_index=?, current_data=?
+                        WHERE run_id=? AND pokemon_id=?""",
+                        ("party" if in_party else "unknown", p["slot"],
+                         encode(compact_data(p, "party")), run_id, identity))
+                for run_id, raw in self.db.execute("SELECT run_id,payload FROM checkpoints").fetchall():
+                    message = json.loads(raw)
+                    metadata = {k: message[k] for k in ("schema_version", "type", "game_code", "sequence")}
+                    self.db.execute("UPDATE checkpoints SET payload=? WHERE run_id=?", (encode(metadata), run_id))
+            self.db.execute("""CREATE TABLE context_events (
+                session_id TEXT NOT NULL REFERENCES sessions(id),
+                sequence INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                pokemon_id TEXT,
+                occurred_at TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (session_id, sequence)
+            ) WITHOUT ROWID""")
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def start_session(self):
@@ -218,16 +228,39 @@ class TrackerStorage:
             self.db.execute("BEGIN IMMEDIATE")
             timestamp = utc_now()
             # One writer per run. A new connection supersedes stale/crashed sessions.
+            for stale_session, sequence in self.db.execute("""
+                SELECT s.id, MAX(e.sequence) FROM sessions s
+                JOIN context_events e ON e.session_id=s.id
+                WHERE s.run_id=? AND s.ended_at IS NULL GROUP BY s.id
+            """, (self.run_id,)).fetchall():
+                self._insert_context_event(stale_session, sequence + 1, "observation_interrupted",
+                                           {"reason": "receiver_restarted"}, None, timestamp)
             self.db.execute("UPDATE sessions SET ended_at=? WHERE run_id=? AND ended_at IS NULL",
                             (timestamp, self.run_id))
             self.db.execute("INSERT INTO sessions(id,run_id,started_at) VALUES (?,?,?)",
                             (session_id, self.run_id, timestamp))
         return session_id
 
-    def end_session(self, session_id):
+    def _insert_context_event(self, session_id, sequence, kind, data, pokemon_id, timestamp):
+        self.db.execute("INSERT INTO context_events VALUES (?,?,?,?,?,?)",
+                        (session_id, sequence, kind, pokemon_id, timestamp, encode(data)))
+
+    def record_context_event(self, session_id, sequence, kind, data, pokemon_id=None):
         with self.db:
-            self.db.execute("UPDATE sessions SET ended_at=? WHERE id=? AND run_id=? AND ended_at IS NULL",
-                            (utc_now(), session_id, self.run_id))
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("SELECT 1 FROM sessions WHERE id=? AND run_id=? AND ended_at IS NULL",
+                               (session_id, self.run_id)).fetchone() is None:
+                raise ValueError("Invalid or closed session")
+            self._insert_context_event(session_id, sequence, kind, data, pokemon_id, utc_now())
+
+    def end_session(self, session_id, context_end=None):
+        with self.db:
+            timestamp = utc_now()
+            ended = self.db.execute("UPDATE sessions SET ended_at=? WHERE id=? AND run_id=? AND ended_at IS NULL",
+                                    (timestamp, session_id, self.run_id))
+            if ended.rowcount and context_end is not None:
+                sequence, data = context_end
+                self._insert_context_event(session_id, sequence, "observation_interrupted", data, None, timestamp)
 
     def record(self, session_id, message, events):
         if message["game_code"] != self.game_code:
