@@ -167,31 +167,93 @@ def persist_event(event):
 
 
 class TrackerStorage:
-    def __init__(self, path, run_id, game_code):
+    def __init__(self, path, run_id, game_code, *, run_mode="open_or_create", initial_rules=None):
         path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if run_mode not in ("open_or_create", "start", "resume", "inspect"):
+            raise ValueError("Unsupported run mode")
+        if initial_rules is not None and run_mode != "start":
+            raise ValueError("Initial rules require a new run")
         self.run_id = run_id
         self.game_code = game_code
-        self.db = sqlite3.connect(str(path))
+        if run_mode in ("resume", "inspect"):
+            if not path.is_file():
+                raise ValueError(f"No saved runs at {path}")
+            mode = "ro" if run_mode == "inspect" else "rw"
+            self.db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(str(path))
         try:
             self.db.execute("PRAGMA foreign_keys = ON")
-            self.db.execute("PRAGMA journal_mode = WAL")
             if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").fetchone():
                 raise ValueError("Legacy database detected. Migration required.")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, 1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION):
                 raise ValueError(f"Unsupported database version: {version}")
+            if run_mode != "open_or_create":
+                has_runs = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone()
+                self._check_run_mode(run_mode, self._find_run() if has_runs else None)
+            if run_mode == "inspect":
+                self.schema_version = version
+                return
+            self.db.execute("PRAGMA journal_mode = WAL")
             self.db.executescript(SCHEMA)
             self._migrate()
+            self.schema_version = SCHEMA_VERSION
             with self.db:
-                self.db.execute("INSERT OR IGNORE INTO runs VALUES (?, ?, ?)",
-                                (run_id, game_code, utc_now()))
-                row = self.db.execute("SELECT game_code FROM runs WHERE id=?", (run_id,)).fetchone()
-                if row[0] != game_code:
-                    raise ValueError("Run belongs to a different game")
+                self.db.execute("BEGIN IMMEDIATE")
+                row = self._find_run()
+                self._check_run_mode(run_mode, row)
+                if row is None:
+                    self.db.execute("INSERT INTO runs VALUES (?, ?, ?)", (run_id, game_code, utc_now()))
+                    if initial_rules is not None:
+                        self._apply_rules(**initial_rules)
         except Exception:
             self.db.close()
             raise
+
+    def _find_run(self):
+        return self.db.execute("SELECT game_code FROM runs WHERE id=?", (self.run_id,)).fetchone()
+
+    def _check_run_mode(self, mode, row):
+        if mode == "start" and row is not None:
+            raise ValueError(f"Run already exists: {self.run_id}. Use --resume to continue it.")
+        if mode in ("resume", "inspect") and row is None:
+            raise ValueError(f"Unknown run: {self.run_id}. Use --list-runs to see saved runs.")
+        if row is not None and row[0] != self.game_code:
+            raise ValueError("Run belongs to a different game")
+
+    @staticmethod
+    def list_runs(path):
+        """Read saved run metadata without creating or migrating a database."""
+        path = Path(path)
+        if not path.exists():
+            return []
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = db.execute("""SELECT r.id,r.game_code,r.created_at,c.updated_at,c.sequence
+                FROM runs r LEFT JOIN checkpoints c ON c.run_id=r.id
+                ORDER BY COALESCE(c.updated_at,r.created_at) DESC,r.id""")
+            return [{"run_id": identity, "game_code": game, "created_at": created,
+                     "last_snapshot_at": last_snapshot, "last_sequence": sequence}
+                    for identity, game, created, last_snapshot, sequence in rows]
+        finally:
+            db.close()
+
+    def get_run_summary(self):
+        """Return stored run settings and the latest snapshot metadata."""
+        row = self.db.execute("""SELECT r.created_at,c.updated_at,c.sequence,
+            EXISTS(SELECT 1 FROM permadeath_runs WHERE run_id=r.id),
+            (SELECT COUNT(DISTINCT zone_id) FROM capture_zone_maps WHERE run_id=r.id),
+            COALESCE((SELECT shiny_bonus FROM capture_zone_options WHERE run_id=r.id),0),
+            EXISTS(SELECT 1 FROM duplicate_clause_runs WHERE run_id=r.id),
+            (SELECT COUNT(*) FROM level_cap_stages WHERE run_id=r.id)
+            FROM runs r LEFT JOIN checkpoints c ON c.run_id=r.id WHERE r.id=?""", (self.run_id,)).fetchone()
+        created, last_snapshot, sequence, permadeath, zones, shiny, dupes, caps = row
+        return {"run_id": self.run_id, "game_code": self.game_code, "created_at": created,
+                "last_snapshot_at": last_snapshot, "last_sequence": sequence,
+                "permadeath": bool(permadeath), "capture_zones": zones, "shiny_bonus": bool(shiny),
+                "dupes_clause": bool(dupes), "level_cap_stages": caps}
 
     def _migrate(self):
         """Upgrade persisted observations and rules without changing historical evidence."""
@@ -326,29 +388,40 @@ class TrackerStorage:
             return
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if capture_zones is not None:
-                assignments, shiny_bonus, dupes_clause = capture_zones
-                self._configure_capture_zones(assignments, shiny_bonus=shiny_bonus, dupes_clause=dupes_clause)
-            if permadeath:
-                self.db.execute("""INSERT INTO permadeath_runs(run_id,enabled_at) VALUES (?,?)
-                    ON CONFLICT(run_id) DO NOTHING""", (self.run_id, utc_now()))
-            if level_caps is not None:
-                self._configure_level_caps(level_caps)
+            self._apply_rules(capture_zones=capture_zones, permadeath=permadeath, level_caps=level_caps)
+
+    def _apply_rules(self, *, capture_zones=None, permadeath=False, level_caps=None):
+        if capture_zones is not None:
+            assignments, shiny_bonus, dupes_clause = capture_zones
+            self._configure_capture_zones(assignments, shiny_bonus=shiny_bonus, dupes_clause=dupes_clause)
+        if permadeath:
+            self.db.execute("""INSERT INTO permadeath_runs(run_id,enabled_at) VALUES (?,?)
+                ON CONFLICT(run_id) DO NOTHING""", (self.run_id, utc_now()))
+        if level_caps is not None:
+            self._configure_level_caps(level_caps)
 
     def enable_permadeath(self):
         """Activate permadeath prospectively and keep it enabled for this run."""
         self.configure_rules(permadeath=True)
 
+    def _permadeath_evidence(self, pokemon_id=None):
+        query = """
+            SELECT e.id,e.session_id,e.sequence,e.occurred_at,d.pokemon_id
+            FROM permadeath_deaths d JOIN events e ON e.id=d.event_id
+            WHERE d.run_id=?
+        """
+        if pokemon_id is None:
+            return self.db.execute(query + " ORDER BY e.id", (self.run_id,))
+        return self.db.execute(query + " AND d.pokemon_id=?", (self.run_id, pokemon_id))
+
     def get_permadeath(self, pokemon_id):
         """Return the permanent exclusion and its evidence, if recorded."""
-        row = self.db.execute("""
-            SELECT e.id,e.session_id,e.sequence,e.occurred_at
-            FROM permadeath_deaths d JOIN events e ON e.id=d.event_id
-            WHERE d.run_id=? AND d.pokemon_id=?
-        """, (self.run_id, pokemon_id)).fetchone()
+        if pokemon_id is None:
+            return None
+        row = self._permadeath_evidence(pokemon_id).fetchone()
         if row is None:
             return None
-        event_id, session_id, sequence, occurred_at = row
+        event_id, session_id, sequence, occurred_at, _ = row
         return {"event_id": event_id, "session_id": session_id, "sequence": sequence,
                 "occurred_at": occurred_at}
 
@@ -396,16 +469,25 @@ class TrackerStorage:
 
     def get_capture_decisions(self):
         """Return capture rule decisions and their durable evidence references."""
-        rows = self.db.execute("""
+        family_columns = "NULL,NULL,NULL"
+        family_joins = ""
+        zone_evidence = ""
+        if self.schema_version >= 8:
+            family_columns = "x.family_id,f.session_id,f.sequence"
+            family_joins = """
+                LEFT JOIN capture_duplicate_evidence x ON x.session_id=d.session_id AND x.sequence=d.sequence
+                LEFT JOIN capture_family_claims f ON f.run_id=x.run_id AND f.family_id=x.family_id
+            """
+            zone_evidence = "AND x.family_id IS NULL"
+        rows = self.db.execute(f"""
             SELECT d.zone_id,d.session_id,d.sequence,e.pokemon_id,d.status,d.reason,
-                   o.session_id,o.sequence,x.family_id,f.session_id,f.sequence
+                   o.session_id,o.sequence,{family_columns}
             FROM capture_decisions d
             JOIN context_events e ON e.session_id=d.session_id AND e.sequence=d.sequence
             JOIN sessions s ON s.id=d.session_id
-            LEFT JOIN capture_duplicate_evidence x ON x.session_id=d.session_id AND x.sequence=d.sequence
-            LEFT JOIN capture_family_claims f ON f.run_id=x.run_id AND f.family_id=x.family_id
+            {family_joins}
             LEFT JOIN capture_opportunities o ON o.run_id=d.run_id AND o.zone_id=d.zone_id
-                                                AND d.status!='exempt' AND x.family_id IS NULL
+                                                AND d.status!='exempt' {zone_evidence}
             WHERE d.run_id=? ORDER BY s.rowid,d.sequence
         """, (self.run_id,))
         decisions = []
@@ -439,17 +521,54 @@ class TrackerStorage:
         self.db.executemany("INSERT INTO level_cap_stages VALUES (?,?,?,?)",
                             ((self.run_id, mask, cleared, cap) for (mask, cleared), cap in stages.items()))
 
-    def get_level_cap_findings(self):
+    def get_level_cap_findings(self, *, include_evidence=False):
         """Return rule decisions and their inventory and progress evidence references."""
-        rows = self.db.execute("""
+        columns = ""
+        evidence_joins = ""
+        if include_evidence:
+            columns = ", p.payload, e.payload"
+            evidence_joins = """
+                JOIN context_events p ON p.session_id=f.session_id AND p.sequence=f.progress_sequence
+                LEFT JOIN events e ON e.id=f.level_event_id
+            """
+        rows = self.db.execute(f"""
             SELECT f.status,f.pokemon_id,f.observed_level,f.cap,f.session_id,f.progress_sequence,
-                   f.inventory_sequence,f.level_event_id
+                   f.inventory_sequence,f.level_event_id{columns}
             FROM level_cap_findings f JOIN sessions s ON s.id=f.session_id
+            {evidence_joins}
             WHERE f.run_id=? ORDER BY s.rowid,f.progress_sequence,f.inventory_sequence,f.pokemon_id
         """, (self.run_id,))
         fields = ("status", "pokemon_id", "level", "cap", "session_id", "progress_sequence",
                   "inventory_sequence", "level_event_id")
-        return [dict(zip(fields, row)) for row in rows]
+        findings = []
+        for row in rows:
+            finding = dict(zip(fields, row))
+            if include_evidence:
+                progress, level_event = row[-2:]
+                finding["progress"] = json.loads(progress)
+                finding["level_change"] = json.loads(level_event)["data"] if level_event is not None else None
+            findings.append(finding)
+        return findings
+
+    def get_rule_review(self):
+        """Read persisted rule outcomes and their evidence in a single SQLite view."""
+        with self.db:
+            self.db.execute("BEGIN")
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            self.schema_version = version
+            deaths = list(self._permadeath_evidence()) if version >= 4 else []
+            gaps = []
+            if version >= 5:
+                gaps = [(zone, session, sequence, identity, kind, json.loads(raw))
+                        for zone, session, sequence, identity, kind, raw in self.db.execute("""
+                            SELECT o.zone_id,o.session_id,o.sequence,e.pokemon_id,e.type,e.payload
+                            FROM capture_opportunities o JOIN context_events e
+                                ON e.session_id=o.session_id AND e.sequence=o.sequence
+                            WHERE o.run_id=? AND o.status='indeterminate' ORDER BY o.zone_id
+                        """, (self.run_id,))]
+            captures = self.get_capture_decisions() if version >= 6 else []
+            levels = self.get_level_cap_findings(include_evidence=True) if version >= 7 else []
+        return deaths, gaps, captures, levels
 
     def _insert_level_cap_findings(self, session_id, findings, level_event_ids):
         self.db.executemany("""INSERT INTO level_cap_findings (
@@ -463,8 +582,10 @@ class TrackerStorage:
 
     def get_progress(self):
         """Return the latest durable progress and whether its observation is still valid."""
+        if self.schema_version < 3:
+            return None
         row = self.db.execute("""
-            SELECT e.session_id,e.sequence,e.payload,s.ended_at IS NULL AND NOT EXISTS (
+            SELECT e.session_id,e.sequence,e.payload,e.occurred_at,s.ended_at IS NULL AND NOT EXISTS (
                 SELECT 1 FROM context_events loss WHERE loss.session_id=e.session_id
                 AND loss.sequence>e.sequence AND loss.type IN ('observation_interrupted','progress_unavailable')
             )
@@ -474,8 +595,9 @@ class TrackerStorage:
         """, (self.run_id,)).fetchone()
         if row is None:
             return None
-        session, sequence, raw, current = row
-        return dict(json.loads(raw), session_id=session, sequence=sequence, current=bool(current))
+        session, sequence, raw, observed_at, current = row
+        return dict(json.loads(raw), session_id=session, sequence=sequence,
+                    observed_at=observed_at, current=bool(current))
 
     def start_session(self):
         session_id = str(uuid4())
@@ -718,20 +840,45 @@ class TrackerStorage:
 
     def get_inventory(self):
         """Last recorded inventory, including unknown locations; not a live reading."""
-        rows = self.db.execute("""SELECT p.pokemon_id,p.species,p.current_data,p.location_type,
+        if self.schema_version < 2:
+            rows = self.db.execute("""SELECT p.pokemon_id,p.species,p.current_data,
+                CASE WHEN p.in_party=1 THEN 'party' ELSE 'unknown' END,'party',NULL,NULL,p.first_seen_at,
+                CASE WHEN p.in_party=1 THEN COALESCE(c.updated_at,p.last_seen_at) ELSE p.last_seen_at END
+                FROM pokemon p LEFT JOIN checkpoints c ON c.run_id=p.run_id WHERE p.run_id=?
+                ORDER BY p.pokemon_id""", (self.run_id,))
+        else:
+            rows = self.db.execute("""SELECT p.pokemon_id,p.species,p.current_data,p.location_type,
                 p.last_known_type,p.box_index,p.slot_index,p.first_seen_at,
                 CASE WHEN p.location_type!='unknown' THEN COALESCE(c.updated_at,p.last_seen_at)
                      ELSE p.last_seen_at END
-            FROM pokemon p LEFT JOIN checkpoints c ON c.run_id=p.run_id WHERE p.run_id=?
-            ORDER BY p.pokemon_id""", (self.run_id,))
+                FROM pokemon p LEFT JOIN checkpoints c ON c.run_id=p.run_id WHERE p.run_id=?
+                ORDER BY p.pokemon_id""", (self.run_id,))
         result = []
         for identity, species, raw, kind, last_kind, box, slot, first, last in rows:
             ot_id, pid = (int(part, 16) for part in identity.split(":"))
-            p = dict(json.loads(raw), pid=pid, ot_id=ot_id, species=species)
+            stored = json.loads(raw)
+            if self.schema_version < 2:
+                slot = stored["slot"]
+                stored = compact_data(stored, "party")
+            p = dict(stored, pid=pid, ot_id=ot_id, species=species)
             result.append({"pokemon_id": identity, "location": location(kind, box, slot),
                            "last_known_location": location(last_kind, box, slot),
                            "pokemon": p, "first_seen_at": first, "last_seen_at": last})
         return result
+
+    def get_saved_observations(self):
+        """Read inventory and progress at the same SQLite snapshot."""
+        with self.db:
+            self.db.execute("BEGIN")
+            self.schema_version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            row = self.db.execute("SELECT sequence,updated_at,payload FROM checkpoints WHERE run_id=?",
+                                  (self.run_id,)).fetchone()
+            checkpoint = None
+            if row is not None:
+                sequence, observed_at, raw = row
+                checkpoint = {"sequence": sequence, "observed_at": observed_at,
+                              "protocol": json.loads(raw)["schema_version"]}
+            return checkpoint, self.get_inventory(), self.get_progress()
 
     def get_checkpoint(self):
         row = self.db.execute("SELECT payload FROM checkpoints WHERE run_id=?", (self.run_id,)).fetchone()

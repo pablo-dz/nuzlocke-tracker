@@ -4,6 +4,7 @@ local prepare = scenario == "prepare-wild-escape"
 local later_capture = scenario == "wild-escape-then-capture"
 local level_cap = scenario == "level-cap-crossing" or scenario == "level-cap-review"
 local midbattle = scenario == "wild-escape-midbattle"
+local replay = scenario == "wild-escape" or later_capture
 local menu_frame = 940
 local fixture = midbattle and "wild-escape.ss0" or "oldale.ss0"
 
@@ -16,9 +17,8 @@ local start_frame = emu:currentFrame()
 local callback2_address = 0x030022C4
 local overworld_callback = emu:read32(callback2_address)
 local button = C.GBA_KEY
-local capture_from = 2550
 local captured
-local victory, read_party
+local battle_started, second_battle, return_frame, victory, read_party
 if level_cap then
     package.path = root .. "/integrations/mgba/?.lua;" .. package.path
     read_party = require("games.emerald.party").read_party
@@ -42,11 +42,17 @@ if level_cap then
     emu:write32(experience_address, (threshold - 1) ~ key)
     assert(read_party()[1].experience == threshold - 1, "The test fixture did not retain the seeded EXP")
 end
--- Walk from Oldale into grass, select RUN, then walk in the grass again.
-local inputs = {
+local approach = {
     {12, 71, button.RIGHT},
     {100, 192, button.DOWN},
     {225, 298, button.RIGHT},
+}
+local run_inputs = {
+    {20, 24, button.RIGHT},
+    {40, 44, button.DOWN},
+    {60, 64, button.A},
+}
+local fixed_inputs = {
     {960, 964, button.RIGHT},
     {980, 984, button.DOWN},
     {1000, 1004, button.A},
@@ -55,38 +61,64 @@ local inputs = {
     {1570, 1640, button.RIGHT},
 }
 
+local function scheduled_input(inputs, frame)
+    for _, input in ipairs(inputs) do
+        if frame >= input[1] and frame < input[2] then return input[3] end
+    end
+end
+
+local function capture_input(elapsed)
+    if elapsed < 4 or (elapsed >= 110 and elapsed < 116) then return button.RIGHT end
+    if not captured and ((elapsed >= 28 and elapsed < 32)
+        or (elapsed >= 170 and elapsed % 18 < 3)) then return button.A end
+end
+
+local function replay_input(frame)
+    if second_battle then
+        if not later_capture then return end
+        local elapsed = frame - second_battle
+        if elapsed >= 840 then return capture_input(elapsed - 840) end
+        return elapsed >= 25 and frame % 25 < 3 and button.B or nil
+    end
+    if return_frame then
+        -- Walk back and forth in the grass until the next encounter appears.
+        local walking = frame - (return_frame + 80)
+        if walking >= 0 and walking % 120 < 90 then
+            return walking // 120 % 2 == 0 and button.RIGHT or button.LEFT
+        end
+        return
+    end
+    if battle_started then
+        -- Keep the delay to the first action menu relative to the observed entry.
+        local elapsed = frame - battle_started
+        if elapsed < 574 then return elapsed >= 24 and frame % 25 < 3 and button.B or nil end
+        if elapsed >= 764 and elapsed < 814 and frame % 25 < 3 then return button.B end
+        return scheduled_input(run_inputs, elapsed - 574)
+    end
+    if frame < 940 then return scheduled_input(approach, frame) end
+    -- A delayed encounter can require an additional step into the grass.
+    return scheduled_input(fixed_inputs, frame)
+end
+
 callbacks:add("keysRead", function()
     local frame = emu:currentFrame() - start_frame + (midbattle and menu_frame or 0)
-    if level_cap and frame >= menu_frame then
+    if level_cap and battle_started then
+        -- Start attacking only after the encounter begins; its entry frame can vary.
         emu:setKeys(not victory and frame % 16 < 3 and (1 << button.A) or 0)
         return
     end
-    if later_capture and frame >= capture_from then
-        -- Open the bag at the second battle menu and retry throws until a capture.
-        local elapsed = frame - capture_from
-        local key
-        if elapsed < 4 or (elapsed >= 110 and elapsed < 116) then
-            key = button.RIGHT
-        elseif not captured and ((elapsed >= 28 and elapsed < 32)
-            or (elapsed >= 170 and elapsed % 18 < 3)) then
-            key = button.A
-        end
+    if replay then
+        local key = replay_input(frame)
         emu:setKeys(key and 1 << key or 0)
         return
     end
-    local keys = 0
-    if (frame >= 390 and frame < menu_frame or frame >= 1130 and frame < 1180
-        or later_capture and frame >= 1735 and frame < capture_from)
-        and frame % 25 < 3 then
-        keys = 1 << button.B
+    local key = scheduled_input(approach, frame)
+    if not midbattle or frame < 1350 then
+        key = key or scheduled_input(fixed_inputs, frame)
     end
-    for _, input in ipairs(inputs) do
-        if frame >= input[1] and frame < input[2] and (not midbattle or input[1] < 1350) then
-            keys = 1 << input[3]
-            break
-        end
-    end
-    emu:setKeys(keys)
+    if not key and (frame >= 390 and frame < menu_frame or frame >= 1130 and frame < 1180)
+        and frame % 25 < 3 then key = button.B end
+    emu:setKeys(key and 1 << key or 0)
 end)
 
 local observations = {}
@@ -106,20 +138,27 @@ assert(loadfile(root .. "/integrations/mgba/game_state_probe.lua"))(
             captured = true
         end
         if level_cap and tag == "IN_BATTLE_FALL" and outcome == 1 then victory = true end
+        if tag == "IN_BATTLE_RISE" then
+            local elapsed = emu:currentFrame() - start_frame
+            if return_frame then
+                second_battle = second_battle or elapsed
+            else
+                battle_started = battle_started or elapsed
+            end
+        end
     end
 )
 
-local returned = false
 if not prepare and not midbattle and not level_cap then
     callbacks:add("frame", function()
-        if not returned and last_tag == "IN_BATTLE_FALL"
+        if not return_frame and last_tag == "IN_BATTLE_FALL"
             and emu:read32(callback2_address) == overworld_callback then
             local frame = emu:currentFrame() - start_frame + 1
             assert(not last_active and last_flags == 4 and last_outcome == 4,
                 "Expected the wild battle flags and escape outcome to remain on return")
             print(string.format("Frame %d: overworld callback restored, outcome %d still present (%d frames after fall)",
                 frame, last_outcome, frame - last_frame))
-            returned = true
+            return_frame = frame
         end
     end)
 end
@@ -152,7 +191,7 @@ callbacks:add("testFinished", function()
         print("TEST_OK Won a wild battle and reached level nine")
         return
     elseif later_capture then
-        assert(returned and captured, "Expected to flee, then capture the next opponent")
+        assert(return_frame and captured, "Expected to flee, then capture the next opponent")
         print("TEST_OK Completed a failed encounter followed by a capture")
         return
     end
@@ -173,7 +212,7 @@ callbacks:add("testFinished", function()
     end
 
     assert(matched, "Unexpected battle lifecycle for the reference fixture")
-    assert(midbattle or returned, "Overworld return was not observed after escaping")
+    assert(midbattle or return_frame, "Overworld return was not observed after escaping")
     if midbattle then
         print("TEST_OK Initial active sample, escape and fall observed in the partial trace")
     else
