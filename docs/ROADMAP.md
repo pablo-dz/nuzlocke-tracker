@@ -20,21 +20,24 @@ La prioridad es completar el tracker automático, primero en local y luego en sa
 | 3.2.3 | Contexto de combate y Pokémon enemigos | Contexto de apertura validado en combates salvajes y de entrenador simples, incluidos dos rivales del mismo equipo. Pendientes los formatos especiales de la matriz |
 | 3.2.4 | Detección de capturas y resultados de encuentro | Validada en headless para capturas salvajes simples al equipo y al PC en BPEE rev. 0 |
 | 3.2.5 | Integración TCP/Python/SQLite de hechos de contexto | Validada en mGBA 0.10.5 headless y Qt con Emerald BPEE rev. 0, incluido fast-forward y una carga nativa con retroceso |
-| 3.3 | Motor de reglas Nuzlocke y progreso | Alcance local validado, pendiente de revisión de entrega |
+| 3.3 | Motor de reglas Nuzlocke y progreso | Validado y fusionado en `develop` mediante la PR #8 |
 | 3.3.1 | Muerte permanente a partir de desmayos observados | Validada con Emerald BPEE rev. 0 por TCP y SQLite |
 | 3.3.2 | Zonas configurables y oportunidad de captura | Validada por TCP y SQLite con capturas, huidas e interrupciones en BPEE rev. 0 |
 | 3.3.3 | Detección de capturas posteriores y excepción shiny | Validada en BPEE rev. 0 por TCP y SQLite |
 | 3.3.4.A | Observación durable de progreso | Medalla Piedra, rebobinado y reapertura de SQLite validados en BPEE rev. 0 |
 | 3.3.4.B | Límites de nivel configurables | Infracción y revisión validadas con una subida real de nivel en Emerald |
 | 3.3.5 | Cláusula de duplicados | Validada con familias de Emerald, capturas confirmadas y reobservación por TCP y SQLite |
-| 3.4 | Cierre del tracker local, revisión de infracciones y recuperación de sesiones | Pendiente |
-| 4 | Backend, salas, jugadores, sincronización y persistencia remota | Pendiente |
+| 3.4 | Cierre del tracker local, revisión de infracciones y recuperación de sesiones | Entrega local validada con los fixtures de referencia. Pendiente integración en `develop` |
+| 3.4.1 | Iniciar, listar y retomar partidas locales | Validado con pruebas de CLI y dos sesiones de mGBA headless por TCP y SQLite |
+| 3.4.2 | Consultar inventario y progreso guardados | Validado con inventario de PC y progreso de Emerald por TCP, SQLite y CLI |
+| 3.4.3 | Revisar infracciones y casos indeterminados con su evidencia | Validado con hallazgos reales de Emerald por TCP, SQLite y CLI |
+| 4 | Backend, salas, jugadores, sincronización y persistencia remota | Siguiente tras integrar la entrega local |
 | 5 | Interfaz del tracker y experiencia multijugador | Pendiente |
 | 6 | Validación de extremo a extremo del tracker | Pendiente |
 
 ## Estado verificado del repositorio
 
-- La entrega de la fase 3.3 se prepara en `feature/nuzlocke-rules` sobre `develop` en `efc20ab`, el merge de Game Context. GitHub confirmó ese punto de partida. La auditoría inicial había encontrado `feature/game-context` en `45a57f6`, sobre `develop` en `265774c`.
+- La PR #8 quedó fusionada en `develop` en `9fea94a`, con `90116f2` en su ascendencia. La fase 3.4 se inició en `feature/local-tracker` desde ese merge. La auditoría inicial había encontrado `feature/game-context` en `45a57f6`, sobre `develop` en `265774c`.
 - Al inicio de la auditoría no había cambios en archivos rastreados ni entradas en el stash. `AGENTS.md`, los dos documentos de `docs/`, `game_state_probe.lua` y su test estaban sin rastrear. Los dos archivos del probe coinciden byte a byte con `nuzlocke_game_state_probe.zip`.
 - `python3 -m unittest discover -s tests -v` aprobó 61 tests en 0,297 s con Python 3.14.3. `lua tests/lua/test_location.lua` y `lua tests/lua/test_game_state_probe.lua` aprobaron con Lua 5.5.1. Las pruebas de los lectores usan memoria simulada y el receptor de inventario se ejercita con sockets locales emparejados.
 - El catálogo regenerado con `scripts/build_emerald_map_catalog.py` y un destino temporal coincide byte a byte con el archivo rastreado (518 mapas, 213 secciones, 61.421 bytes). La fuente local `pret/pokeemerald` está en `6794a61d4d2d1efdc5a8002bd0fd05ac2a06f516`.
@@ -359,7 +362,41 @@ La configuración inicial de una partida aplica juntas las zonas y cláusulas, l
 
 La revisión de entrega comprobó 124 pruebas Python, las seis suites Lua en 5.4.7 y 5.5.1, los 11 escenarios headless de combate, la regresión de Oldale y los 17 escenarios por TCP y SQLite. El catálogo se regeneró con resultado idéntico.
 
-Tras la revisión de entrega de la fase 3.3, **3.4** completará el flujo local de iniciar y retomar una partida, consultar inventario y progreso, y revisar las infracciones con su evidencia.
+## 3.4 Tracker local
+
+### 3.4.1 Inicio y reanudación de partidas
+
+`--start` crea una partida de inventario con sus reglas iniciales en una transacción. `--list-runs` lee los metadatos de partidas y checkpoints en modo de solo lectura. `--resume` abre una partida existente y recupera la política de SQLite. Al arrancar se muestra el último snapshot guardado y se espera una lectura nueva de mGBA. El identificador local selecciona el historial y la política. El jugador debe abrir el save que corresponde a ese identificador.
+
+El listado y el resumen consultan metadatos y conteos sin reconstruir el inventario. El seguimiento mantiene los mismos mensajes TCP, la misma frecuencia de lectura y el esquema SQLite v8. Si el receptor no puede abrir el puerto después de crear la partida, esta queda registrada y se puede retomar con `--resume`.
+
+Pasaron 130 pruebas Python, seis suites Lua en 5.4.7 y 5.5.1, los 11 escenarios headless de combate y la regresión de Oldale. `wild-capture-resume --check-bridge` ejecutó la misma captura en dos procesos headless de mGBA 0.10.5 con Emerald BPEE rev. 0. El receptor cerró y reabrió SQLite entre conexiones. La segunda captura quedó como reobservación por la cláusula de duplicados, referenció la primera sesión y conservó la oportunidad y su evidencia originales. El checkpoint pasó a la segunda sesión. También pasaron por TCP las regresiones de rebobinado, duplicados, derrota y medalla. La prueba cubre la reapertura entre desconexiones limpias. Los hechos ocurridos sin conexión quedan fuera de la observación.
+
+### 3.4.2 Consulta local de inventario y progreso
+
+`python3 apps/tracker/main.py --inspect emerald-test` consulta una sola vista de SQLite en modo de solo lectura. Muestra el equipo y el PC por ranura según el último snapshot, y separa las identidades ausentes con su última ubicación y fecha observadas. El progreso guardado incluye su propia fecha, la máscara y el número de medallas y el estado de la liga. Un snapshot v1 indica que el PC quedó sin observar. La consulta admite bases anteriores sin ejecutar migraciones. El nivel de los Pokémon del PC sigue pendiente de cálculo por curva de crecimiento.
+
+Pasaron 134 pruebas Python y las seis suites Lua en 5.4.7 y 5.5.1. Los casos sintéticos verifican datos legados, partidas vacías y consultas que coinciden con escrituras del receptor. En mGBA 0.10.5 con Emerald BPEE rev. 0, `wild-capture-to-pc --check-bridge` verificó la identidad y la ranura de una captura usando la CLI sobre la base temporal. `badge-progress --check-bridge` verificó una medalla, el retroceso y la lectura posterior del estado guardado por la CLI. `wild-capture-resume --check-bridge` pasó como regresión.
+
+`oldale-center` pasó y `battle-suite` aprobó 10 de 11. En `wild-escape` el combate apareció después de los inputs programados para huir. La misma traza falló al repetir el escenario con el runner de `HEAD`, fuera de la ruta del receptor y de `--inspect`. Queda pendiente estabilizar el guion de huida frente a variaciones en el frame de inicio del combate.
+
+Con un equipo y un PC sintéticos de 426 Pokémon observados, la consulta y el formato a un búfer en memoria tardaron una mediana de 3,07 ms en 20 ejecuciones. `tracemalloc` registró 1269 KiB de pico de asignaciones Python en una ejecución aparte. Se usaron la conexión abierta y el catálogo precargado. La medición excluye el arranque del proceso, la salida en terminal y la memoria nativa de SQLite.
+
+### 3.4.3 Revisión de infracciones y casos indeterminados
+
+`python3 apps/tracker/main.py --review emerald-test` consulta en modo de solo lectura las exclusiones por muerte permanente, las decisiones de captura, las primeras oportunidades indeterminadas y los hallazgos por límite de nivel. Muestra la identidad o zona y las referencias durables a eventos, sesiones y secuencias. Las decisiones de captura pueden citar la primera oportunidad o la captura que acreditó a la familia. Los límites muestran la etapa y el evento de subida cuando la evidencia respalda una infracción. Se leen los hallazgos de la partida en una transacción, sin reconstruir el inventario ni volver a evaluar las reglas. Las partidas guardadas en esquemas anteriores conservan los hallazgos disponibles en su versión.
+
+Pasaron 136 pruebas Python y las seis suites Lua en 5.4.7 y 5.5.1. Siete escenarios de Emerald BPEE rev. 0 verificaron la consulta por TCP, SQLite y CLI. La subida real de 8 a 9 con límite 8 produjo una infracción y la observación inicial de nivel 8 con límite 7 produjo un caso para revisión. También se verificaron una interrupción, una captura sin transferencia atribuible, un desmayo seguido de curación, una captura duplicada y una reobservación tras reanudar. El guion de niveles espera el inicio real del combate antes de introducir los ataques.
+
+`oldale-center` pasó y en esa primera revisión la suite de combate dio 10 de 11 debido a `wild-escape`.
+
+### Validación de entrega local
+
+Los guiones de `wild-escape` y `wild-escape-then-capture` programan los comandos de combate desde el frame de entrada observado. La caminata para buscar un segundo encuentro empieza después de detectar el regreso al mapa. El escenario completo conserva las aserciones del resultado residual y su limpieza al entrar al segundo combate. El código de producción del tracker queda fuera del ajuste del guion.
+
+Pasaron 136 pruebas Python, seis suites en cada versión de Lua (5.4.7 y 5.5.1), `battle-suite` con 11 de 11, `oldale-center` y los 18 escenarios por TCP y SQLite. En cuatro ensayos adicionales con retrasos controlados en la caminata, la huida y el siguiente ciclo pasaron con primeras entradas entre los frames 426 y 1727. El control negativo `wild-escape --frames 2300` devolvió `FAIL` tras la huida, antes de observar el segundo encuentro.
+
+La validación usa los savestates privados ya preparados. `prepare-wild-escape` quedó inconcluso en una salida aislada porque el límite fijo de 940 frames se alcanzó antes del combate. La regeneración del fixture de referencia en un entorno nuevo queda pendiente. Tras integrar la fase 3.4 en `develop`, el siguiente paso es delimitar el contrato de sesiones y sincronización de la fase 4.
 
 ## Criterio de cierre del tracker
 
@@ -405,3 +442,7 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 - 2026-12-09: lector de progreso validado con el script nativo de la Medalla Piedra, carga de savestate y evidencia durable por TCP hasta SQLite.
 - 2026-12-09: límites optativos por etapa validados por TCP y SQLite. La misma subida real de nivel produjo infracción o revisión según el límite configurado.
 - 2026-12-09: cláusula de duplicados validada con el catálogo de familias de Emerald, una captura duplicada preparada y la reobservación de una captura al rebobinar.
+- 2026-12-09: PR #8 fusionada en `develop` como `9fea94a`. Inicio, listado y reanudación de partidas locales validados en 3.4.1, incluida la conservación de reglas y evidencia entre dos conexiones headless.
+- 2026-12-10: consulta local de inventario y progreso validada en 3.4.2 con una captura real al PC y el escenario de medalla y rebobinado, ambos por TCP y SQLite hasta `--inspect`.
+- 2026-12-10: revisión de reglas validada en 3.4.3 con siete escenarios de Emerald hasta `--review`, incluidos los dos resultados del límite de nivel y las primeras oportunidades de captura indeterminadas.
+- 2026-12-10: cerrada la validación de entrega local con 11 de 11 combates headless y 18 escenarios TCP. La reapertura del segundo ciclo de huida se verificó con tiempos de entrada distintos. La regeneración aislada del fixture de combate permanece inconclusa.

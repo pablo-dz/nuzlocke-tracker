@@ -40,7 +40,7 @@ SCENARIOS = {
     "prepare-wild-escape": Scenario(
         940, "wild-escape.lua", load_state="oldale.ss0", save_state="wild-escape.ss0"
     ),
-    "wild-escape": Scenario(1800, "wild-escape.lua", load_state="oldale.ss0"),
+    "wild-escape": Scenario(3300, "wild-escape.lua", load_state="oldale.ss0"),
     "level-cap-crossing": Scenario(3200, "wild-escape.lua", load_state="oldale.ss0"),
     "level-cap-review": Scenario(3200, "wild-escape.lua", load_state="oldale.ss0"),
     "wild-escape-then-capture": Scenario(8100, "wild-escape.lua", load_state="oldale.ss0"),
@@ -52,6 +52,7 @@ SCENARIOS = {
     "wild-capture": Scenario(2050, "battle-outcomes.lua", load_state="wild-escape.ss0"),
     "wild-capture-shiny-bonus": Scenario(2050, "battle-outcomes.lua", load_state="wild-escape.ss0"),
     "wild-capture-rewind": Scenario(4100, "capture-rewind.lua", load_state="wild-escape.ss0"),
+    "wild-capture-resume": Scenario(2050, "battle-outcomes.lua", load_state="wild-escape.ss0"),
     "wild-duplicate-capture": Scenario(4100, "capture-rewind.lua", load_state="wild-escape.ss0"),
     "wild-duplicate-rewind": Scenario(4100, "capture-rewind.lua", load_state="wild-escape.ss0"),
     "wild-capture-alternate-ot": Scenario(2050, "battle-outcomes.lua", load_state="wild-escape.ss0"),
@@ -158,32 +159,37 @@ def run_scenario(args, name):
                 receiver = bridge_receiver(workdir, scenario=name)
             else:
                 receiver = nullcontext((None, None))
+            replays = ("wild-capture", "wild-capture") if name == "wild-capture-resume" else (name,)
             with receiver as (database, bridge_port):
-                result = subprocess.run(
-                    [str(runner), str(rom), save_argument, str(SCRIPTS / scenario.script), str(frames)],
-                    cwd=workdir,
-                    env={
-                        **os.environ,
-                        "LUA_PATH_5_4": str(ROOT / "integrations" / "mgba" / "?.lua") + ";;",
-                        "NUZLOCKE_MGBA_ROOT": str(ROOT),
-                        "NUZLOCKE_MGBA_SCENARIO": name,
-                        "NUZLOCKE_MGBA_EXPECT_MAP": str(expected_map),
-                        "NUZLOCKE_MGBA_TEST_BRIDGE_PORT": str(bridge_port or ""),
-                    },
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    check=False,
-                )
-                lines = result.stdout.splitlines()
-                passed = result.returncode == 0 and any(line.startswith("TEST_OK ") for line in lines)
+                for replay in replays:
+                    result = subprocess.run(
+                        [str(runner), str(rom), save_argument, str(SCRIPTS / scenario.script), str(frames)],
+                        cwd=workdir,
+                        env={
+                            **os.environ,
+                            "LUA_PATH_5_4": str(ROOT / "integrations" / "mgba" / "?.lua") + ";;",
+                            "NUZLOCKE_MGBA_ROOT": str(ROOT),
+                            "NUZLOCKE_MGBA_SCENARIO": replay,
+                            "NUZLOCKE_MGBA_EXPECT_MAP": str(expected_map),
+                            "NUZLOCKE_MGBA_TEST_BRIDGE_PORT": str(bridge_port or ""),
+                        },
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    if result.stdout:
+                        print(result.stdout.rstrip())
+                    if result.stderr:
+                        print(result.stderr.rstrip())
+                    lines = result.stdout.splitlines()
+                    passed = result.returncode == 0 and any(line.startswith("TEST_OK ") for line in lines)
+                    if not passed:
+                        break
             if passed and database is not None:
                 try:
                     verify(database, name)
                 except AssertionError as error:
-                    print(result.stdout.rstrip())
-                    if result.stderr:
-                        print(result.stderr.rstrip())
                     print(f"FAIL {name} bridge validation: {error}")
                     return 1
             if output is not None and passed:
@@ -193,10 +199,6 @@ def run_scenario(args, name):
         print(f"INCONCLUSIVE {error}")
         return 2
 
-    if result.stdout:
-        print(result.stdout.rstrip())
-    if result.stderr:
-        print(result.stderr.rstrip())
     if passed:
         print(f"PASS {name}")
         return 0

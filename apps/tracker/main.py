@@ -17,6 +17,7 @@ if __package__:
     from .game_context import progress_event, validate_context
     from .inventory_events import InventoryEventDetector
     from .level_caps import LevelCapObserver, load_level_caps
+    from .rule_review import report_rule_review
     from .storage import TrackerStorage
 else:
     from capture_zones import load_capture_zones
@@ -24,6 +25,7 @@ else:
     from game_context import progress_event, validate_context
     from inventory_events import InventoryEventDetector
     from level_caps import LevelCapObserver, load_level_caps
+    from rule_review import report_rule_review
     from storage import TrackerStorage
 
 HOST = "127.0.0.1"
@@ -327,10 +329,74 @@ def serve(port, handler):
             print("[INFO] Waiting for mGBA...", flush=True)
 
 
+def report_local_run(storage):
+    summary = storage.get_run_summary()
+    if summary["last_snapshot_at"] is None:
+        print("[INFO] No snapshot recorded yet", flush=True)
+    else:
+        print(f"[INFO] Last stored snapshot: #{summary['last_sequence']} "
+              f"at {summary['last_snapshot_at']}", flush=True)
+    print(f"[INFO] Stored rules | Permadeath: {summary['permadeath']} | "
+          f"Capture zones: {summary['capture_zones']} | Shiny bonus: {summary['shiny_bonus']} | "
+          f"Dupes clause: {summary['dupes_clause']} | Level cap stages: {summary['level_cap_stages']}", flush=True)
+    print("[INFO] Awaiting a fresh inventory snapshot from mGBA", flush=True)
+
+
+def format_location(location):
+    if location["type"] == "party":
+        return f"party slot {location['slot']}"
+    return f"box {location['box']}, slot {location['slot']}"
+
+
+def report_saved_observations(storage):
+    checkpoint, inventory, progress = storage.get_saved_observations()
+    print(f"Run: {storage.run_id} ({storage.game_code}) | Saved observations")
+    if checkpoint is None:
+        print("Inventory: no snapshot recorded yet")
+    else:
+        print(f"Last stored snapshot: #{checkpoint['sequence']} at {checkpoint['observed_at']} (receiver time)")
+        catalog = get_catalog(storage.game_code)
+        groups = {"party": [], "box": [], "unknown": []}
+        for entry in inventory:
+            groups[entry["location"]["type"]].append(entry)
+        groups["party"].sort(key=lambda entry: entry["location"]["slot"])
+        groups["box"].sort(key=lambda entry: (entry["location"]["box"], entry["location"]["slot"]))
+        for kind, title in (("party", "Party"), ("box", "PC"), ("unknown", "Not observed in last snapshot")):
+            if kind == "box" and checkpoint["protocol"] == 1:
+                print("PC: not sampled by this snapshot")
+                continue
+            print(f"{title} ({len(groups[kind])})")
+            for entry in groups[kind]:
+                pokemon = entry["pokemon"]
+                name = catalog.species_name(pokemon["species"])
+                if pokemon.get("is_egg"):
+                    name = f"Egg ({name})"
+                detail = f" | Level {pokemon['level']}" if "level" in pokemon else ""
+                last_location = format_location(entry["last_known_location"])
+                where = f"last known {last_location}" if kind == "unknown" else last_location
+                print(f"  {where} | {name} [{entry['pokemon_id']}]{detail} | Seen: {entry['last_seen_at']}")
+    if progress is None:
+        print("Progress: no observation recorded yet")
+    else:
+        badges = progress["badge_mask"]
+        league = "yes" if progress["league_cleared"] else "no"
+        print(f"Saved progress at {progress['observed_at']} (receiver time) | "
+              f"Badges: {badges.bit_count()}/8 (mask {badges:#04x}) | League cleared: {league}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Nuzlocke Tracker")
-    parser.add_argument("--mode", choices=("party", "inventory"), default="party")
-    parser.add_argument("--run", help="Local run identifier (required for party mode; enables inventory persistence)")
+    parser.add_argument("--mode", choices=("party", "inventory"),
+                        help="Receiver protocol (defaults to party for the legacy entry point)")
+    run_action = parser.add_mutually_exclusive_group()
+    run_action.add_argument("--run", help="Open or create a run using the selected receiver protocol")
+    run_action.add_argument("--start", metavar="RUN", help="Create a new run and start the inventory receiver")
+    run_action.add_argument("--resume", metavar="RUN", help="Resume a saved run with its stored rules")
+    run_action.add_argument("--list-runs", action="store_true", help="List saved runs and last stored observations")
+    run_action.add_argument("--inspect", metavar="RUN", help="Show a saved run's inventory and progress")
+    run_action.add_argument("--review", metavar="RUN", help="Show saved rule findings and their evidence")
+    parser.add_argument("--database", type=Path, default=DATABASE_PATH, metavar="FILE",
+                        help="SQLite file for persistent runs")
     parser.add_argument("--permadeath", action="store_true",
                         help="Permanently enable the faint rule from now on for a persistent inventory run")
     parser.add_argument("--capture-zones", type=Path, metavar="FILE",
@@ -338,35 +404,77 @@ def main():
     parser.add_argument("--level-caps", type=Path, metavar="FILE",
                         help="Configure stage level caps for a persistent inventory run from a JSON file")
     args = parser.parse_args()
-    if args.permadeath and (args.mode != "inventory" or not args.run or not args.run.strip()):
-        parser.error("--permadeath requires --mode inventory and --run")
+    has_rule_options = args.permadeath or args.capture_zones is not None or args.level_caps is not None
+    if args.inspect is not None or args.review is not None:
+        action, run_id, report = (("inspect", args.inspect, report_saved_observations) if args.inspect is not None
+                                  else ("review", args.review, report_rule_review))
+        if args.mode is not None or has_rule_options:
+            parser.error(f"--{action} only accepts a run identifier and an optional database path")
+        if not run_id.strip():
+            parser.error("Run identifier must not be empty")
+        try:
+            with closing(TrackerStorage(args.database, run_id, "BPEE", run_mode="inspect")) as storage:
+                report(storage)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            parser.error(f"Could not {action} run: {error}")
+        return
+    if args.list_runs:
+        if args.mode is not None or has_rule_options:
+            parser.error("--list-runs only accepts a database path")
+        try:
+            runs = TrackerStorage.list_runs(args.database)
+        except (OSError, sqlite3.Error) as error:
+            parser.error(f"Could not list runs: {error}")
+        if not runs:
+            print("[INFO] No saved runs")
+        for run in runs:
+            last_snapshot = run["last_snapshot_at"] or "not yet recorded"
+            print(f"{run['run_id']} | {run['game_code']} | Created: {run['created_at']} | "
+                  f"Last snapshot: {last_snapshot}")
+        return
+
+    run_mode = "open_or_create"
+    run_id = args.run
+    if args.start is not None or args.resume is not None:
+        if args.mode == "party":
+            parser.error("--start and --resume use the inventory receiver")
+        run_mode, run_id = ("start", args.start) if args.start is not None else ("resume", args.resume)
+        args.mode = "inventory"
+    mode = args.mode or "party"
+    if run_id is not None and not run_id.strip():
+        parser.error("Run identifier must not be empty")
+    if args.resume is not None and has_rule_options:
+        parser.error("--resume uses the stored rule configuration")
+    if has_rule_options and (mode != "inventory" or run_id is None):
+        parser.error("Rule options require --start or --mode inventory with --run")
     capture_zones = None
     if args.capture_zones is not None:
-        if args.mode != "inventory" or not args.run or not args.run.strip():
-            parser.error("--capture-zones requires --mode inventory and --run")
         try:
             capture_zones = load_capture_zones(args.capture_zones, "BPEE")
         except (OSError, ValueError) as error:
             parser.error(f"Invalid capture zones: {error}")
     cap_stages = None
     if args.level_caps is not None:
-        if args.mode != "inventory" or not args.run or not args.run.strip():
-            parser.error("--level-caps requires --mode inventory and --run")
         try:
             cap_stages = load_level_caps(args.level_caps, "BPEE")
         except (OSError, ValueError) as error:
             parser.error(f"Invalid level caps: {error}")
 
-    if args.mode == "inventory":
-        if args.run is None:
+    if mode == "inventory":
+        if run_id is None:
             print("[INFO] Nuzlocke Tracker - inventory diagnostic mode", flush=True)
             serve(INVENTORY_PORT, handle_inventory_connection)
             return
-        if not args.run.strip():
-            parser.error("--run must not be empty")
-        with closing(TrackerStorage(DATABASE_PATH, args.run, "BPEE")) as storage:
+        rules = dict(capture_zones=capture_zones, permadeath=args.permadeath, level_caps=cap_stages)
+        try:
+            storage = TrackerStorage(args.database, run_id, "BPEE", run_mode=run_mode,
+                                     initial_rules=rules if run_mode == "start" else None)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            parser.error(str(error))
+        with closing(storage):
             try:
-                storage.configure_rules(capture_zones=capture_zones, permadeath=args.permadeath, level_caps=cap_stages)
+                if run_mode == "open_or_create":
+                    storage.configure_rules(**rules)
             except ValueError as error:
                 parser.error(str(error))
             if capture_zones is not None:
@@ -377,17 +485,19 @@ def main():
                 print("[RULE] Level caps enabled for this run", flush=True)
             print("[INFO] Nuzlocke Tracker - persistent inventory mode", flush=True)
             print(f"[INFO] Run: {storage.run_id}", flush=True)
-            print(f"[INFO] Database: {DATABASE_PATH}", flush=True)
+            print(f"[INFO] Database: {args.database}", flush=True)
+            if run_mode != "open_or_create":
+                report_local_run(storage)
             serve(INVENTORY_PORT, lambda connection: handle_inventory_connection(connection, storage))
         return
 
-    if not args.run:
+    if not run_id:
         parser.error("--run is required in party mode")
-    storage = TrackerStorage(DATABASE_PATH, run_id=args.run, game_code="BPEE")
+    storage = TrackerStorage(args.database, run_id=run_id, game_code="BPEE")
     with closing(storage):
         print("[INFO] Nuzlocke Tracker started")
         print(f"[INFO] Run: {storage.run_id}")
-        print(f"[INFO] Database: {DATABASE_PATH}")
+        print(f"[INFO] Database: {args.database}")
         serve(PORT, lambda connection: handle_connection(connection, storage))
 
 

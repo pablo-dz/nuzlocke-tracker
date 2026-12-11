@@ -65,7 +65,23 @@ Rutas relevantes (confirmar en checkout):
 
 ## Persistencia y optimización ya acordadas
 
-SQLite local `.local/tracker.sqlite3`. La CLI persistente es `python3 apps/tracker/main.py --mode inventory --run emerald-test`. El esquema usa `user_version=8`, WAL, claves foráneas y transacciones. Las migraciones añaden `context_events` en v3, `permadeath_runs` y `permadeath_deaths` en v4, `capture_zone_maps` y `capture_opportunities` en v5, `capture_zone_options` y `capture_decisions` en v6, `level_cap_stages` y `level_cap_findings` en v7, y `duplicate_clause_runs`, `capture_family_claims` y `capture_duplicate_evidence` en v8. Conservan inventario, sesiones, historial y checkpoints.
+La CLI usa `.local/tracker.sqlite3` por defecto. `--database FILE` permite seleccionar una base local distinta. Desde la raíz del repositorio se puede abrir el receptor en modo de inventario o listar partidas sin conectar mGBA.
+
+```sh
+python3 apps/tracker/main.py --start emerald-test --permadeath
+python3 apps/tracker/main.py --list-runs
+python3 apps/tracker/main.py --resume emerald-test
+python3 apps/tracker/main.py --inspect emerald-test
+python3 apps/tracker/main.py --review emerald-test
+```
+
+Al crear una partida se guardan sus reglas iniciales en la misma transacción que el identificador. Al retomar se usa la política guardada y el último snapshot se presenta como histórico hasta recibir una observación nueva. El resumen se obtiene con los metadatos del checkpoint y conteos de las reglas. `--mode inventory --run emerald-test` conserva el comportamiento anterior de abrir o crear.
+
+`--inspect` usa una transacción de lectura para que el checkpoint, el inventario y el progreso salgan de la misma vista de SQLite incluso durante una escritura del receptor. El informe presenta datos históricos y muestra por separado las fechas de recepción del inventario y del progreso. Las identidades ausentes conservan su última ubicación conocida. Las bases de la etapa de inventario v1 se pueden consultar sin migrar y el informe indica cuándo el PC quedó sin muestrear.
+
+`--review` lee las decisiones de reglas persistidas y sus referencias a evidencia desde una sola vista de SQLite. El informe incluye las primeras oportunidades de captura indeterminadas, aunque todavía no exista una captura posterior. Las referencias de contexto combinan sesión y secuencia. Los hallazgos de nivel conservan la secuencia del inventario y citan el evento de subida cuando existe. La consulta carece de efectos sobre los hallazgos guardados.
+
+El esquema usa `user_version=8`, WAL, claves foráneas y transacciones. Las migraciones añaden `context_events` en v3, `permadeath_runs` y `permadeath_deaths` en v4, `capture_zone_maps` y `capture_opportunities` en v5, `capture_zone_options` y `capture_decisions` en v6, `level_cap_stages` y `level_cap_findings` en v7, y `duplicate_clause_runs`, `capture_family_claims` y `capture_duplicate_evidence` en v8. Conservan inventario, sesiones, historial y checkpoints.
 
 - `context_events` conserva resultados, cortes y la marca de inicio del canal por sesión. El estado actual se mantiene en memoria. El ID provisional de una captura se guarda en la columna `pokemon_id`, con el lugar de aparición y la evidencia de combate en el payload. Los huecos entre secuencias almacenadas pueden corresponder a mensajes de estado transitorios. Al recuperar una sesión que quedó abierta, el receptor añade una marca de interrupción tras el último evento durable.
 

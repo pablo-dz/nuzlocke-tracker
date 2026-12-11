@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import json
 import socket
+import subprocess
 import sys
 
 from pathlib import Path
@@ -27,6 +28,7 @@ EXPECTED = {
     "wild-escape-then-capture": ("confirmed", "party"),
     "wild-escape-midbattle": ("not_capture", None),
     "wild-capture-rewind": ("confirmed", "party"),
+    "wild-capture-resume": ("confirmed", "party"),
     "wild-duplicate-capture": ("confirmed", "party"),
     "wild-duplicate-rewind": ("confirmed", "party"),
     "battle-interruptions": None,
@@ -42,6 +44,7 @@ EXPECTED_OPPORTUNITIES = {
     "wild-capture": "captured",
     "wild-capture-shiny-bonus": "unobserved",
     "wild-capture-rewind": "captured",
+    "wild-capture-resume": "captured",
     "wild-duplicate-capture": "captured",
     "wild-duplicate-rewind": "captured",
     "wild-capture-to-pc": "captured",
@@ -52,14 +55,33 @@ EXPECTED_OPPORTUNITIES = {
 EXPECTED_DECISIONS = {
     "wild-escape-then-capture": "violation",
     "wild-capture-rewind": "reobserved",
+    "wild-capture-resume": "reobserved",
     "wild-duplicate-capture": "violation",
     "wild-duplicate-rewind": "reobserved",
 }
 
-DUPE_SCENARIOS = {"wild-duplicate-capture", "wild-duplicate-rewind"}
+RESUME_SCENARIO = "wild-capture-resume"
+DUPE_SCENARIOS = {"wild-duplicate-capture", "wild-duplicate-rewind", RESUME_SCENARIO}
+
+
+def receive_connection(listener, storage, timeout):
+    connection, _ = listener.accept()
+    with connection:
+        connection.settimeout(timeout)
+        handle_inventory_connection(connection, storage)
 
 
 def receive(listener, database, timeout, scenario):
+    if scenario == RESUME_SCENARIO:
+        zones = parse_capture_zones({
+            "schema_version": 1, "game_code": "BPEE", "zones": [{"id": "route-101", "maps": [16]}],
+        }, "BPEE")
+        with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode="start",
+                                    initial_rules={"capture_zones": (zones, False, True)})) as storage:
+            receive_connection(listener, storage, timeout)
+        with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode="resume")) as storage:
+            receive_connection(listener, storage, timeout)
+        return
     with closing(TrackerStorage(database, "headless-context", "BPEE")) as storage:
         if scenario == "wild-defeat":
             storage.enable_permadeath()
@@ -72,16 +94,14 @@ def receive(listener, database, timeout, scenario):
                 "schema_version": 1, "game_code": "BPEE",
                 "zones": [{"id": "route-101", "maps": [16]}],
             }, "BPEE"), shiny_bonus=scenario == "wild-capture-shiny-bonus", dupes_clause=scenario in DUPE_SCENARIOS)
-        connection, _ = listener.accept()
-        with connection:
-            connection.settimeout(timeout)
-            handle_inventory_connection(connection, storage)
+        receive_connection(listener, storage, timeout)
 
 
 def verify(database, scenario):
     with closing(TrackerStorage(database, "headless-context", "BPEE")) as storage:
         events = [(kind, identity, json.loads(raw)) for kind, identity, raw in storage.db.execute(
-            "SELECT type, pokemon_id, payload FROM context_events ORDER BY sequence")]
+            """SELECT e.type,e.pokemon_id,e.payload FROM context_events e
+               JOIN sessions s ON e.session_id=s.id ORDER BY s.rowid,e.sequence""")]
         checkpoint = storage.get_checkpoint()
         assert checkpoint and checkpoint["schema_version"] == 2
         assert all(event[0] != "context_state" for event in events)
@@ -134,7 +154,32 @@ def verify(database, scenario):
                 kind = "observation_interrupted" if scenario == "battle-interruptions" else "encounter_result"
                 assert source == (kind,), source
             print("Capture opportunity verified:", opportunity["status"], flush=True)
+    if scenario == "wild-capture-to-pc":
+        box = result["location"]
+        check_cli(database, "--inspect", f"box {box['box']}, slot {box['slot']} | ", f"[{identity}]")
+    if scenario == "badge-progress":
+        check_cli(database, "--inspect", "Saved progress at ", "Badges: 0/8 (mask 0x00) | League cleared: no")
+    review = {
+        "level-cap-crossing": ("VIOLATION | Level cap", "Level 8 -> 9 crossed cap 8 | event #"),
+        "level-cap-review": ("REVIEW | Level cap", "Observed at level 8 above cap 7"),
+        "battle-interruptions": ("INDETERMINATE | Capture opportunity", "Observation interrupted ("),
+        "wild-capture-alternate-ot": ("INDETERMINATE | Capture opportunity", "invalid_inventory"),
+        "wild-defeat": ("EXCLUDED | Permadeath", "Faint observed at"),
+        "wild-duplicate-capture": ("VIOLATION | Capture", "Family #290 credit: session"),
+        "wild-capture-resume": ("REOBSERVED | Capture", "Family #290 credit: session"),
+    }
+    if scenario in review:
+        check_cli(database, "--review", *review[scenario])
     print(f"TCP + SQLite verified for {scenario} ({len(events)} durable context events)", flush=True)
+
+
+def check_cli(database, action, prefix, detail):
+    cli = Path(__file__).resolve().parents[1] / "apps" / "tracker" / "main.py"
+    result = subprocess.run([sys.executable, str(cli), "--database", str(database), action, "headless-context"],
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert any(line.lstrip().startswith(prefix) and detail in line for line in result.stdout.splitlines()), result.stdout
+    print(f"Saved evidence verified through {action}:", detail, flush=True)
 
 
 def check_capture_decision(storage, scenario, encounters, losses):
@@ -146,10 +191,11 @@ def check_capture_decision(storage, scenario, encounters, losses):
     assert decision["status"] == EXPECTED_DECISIONS[scenario], decision
     assert decision["pokemon_id"] == later[0]
     if scenario in DUPE_SCENARIOS:
-        assert decision["family_capture_session_id"] == decision["session_id"]
         assert decision["family_id"] == 290
         assert decision["reason"] == (
             "duplicate_capture" if scenario == "wild-duplicate-capture" else "duplicate_reobserved")
+        if scenario != RESUME_SCENARIO:
+            assert decision["family_capture_session_id"] == decision["session_id"]
     else:
         assert decision["first_session_id"] == decision["session_id"]
     if scenario == "wild-escape-then-capture":
@@ -159,6 +205,19 @@ def check_capture_decision(storage, scenario, encounters, losses):
         assert losses == {"transport_closed"}, losses
     elif scenario == "wild-duplicate-capture":
         assert first[0] != later[0] and "frame_rewind" in losses
+    elif scenario == RESUME_SCENARIO:
+        assert first[0] == later[0]
+        assert losses == {"transport_closed"}, losses
+        first_session, second_session = storage.db.execute(
+            "SELECT id,ended_at FROM sessions WHERE run_id=? ORDER BY rowid", (storage.run_id,)
+        ).fetchall()
+        assert first_session[1] and second_session[1]
+        assert decision["family_capture_session_id"] == first_session[0] != second_session[0] == decision["session_id"]
+        checkpoint_session, = storage.db.execute(
+            "SELECT session_id FROM checkpoints WHERE run_id=?", (storage.run_id,)).fetchone()
+        assert checkpoint_session == second_session[0]
+        assert storage.get_capture_opportunities()["route-101"]["session_id"] == first_session[0]
+        print("Run resume verified across two bridge sessions and SQLite reopen", flush=True)
     else:
         assert first[0] == later[0] and "frame_rewind" in losses
         assert first[1]["battle"]["frame"] == later[1]["battle"]["frame"]
