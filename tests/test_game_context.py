@@ -35,6 +35,7 @@ BATTLE_EXIT = dict(kind="battle_exited", first_frame=9, frame=100, partial=False
                    outcome=7, outcome_status="observed", encounter=EVIDENCE)
 CAPTURE = dict(kind="encounter_result", capture_status="confirmed", battle=BATTLE_EXIT,
                pokemon=dict(CAPTURED, container="party"), inventory_frame=50)
+RELEASE = dict(pid=42, ot_id=123, species=290, source={"type": "cursor"}, prompt_frame=120, frame=180)
 
 
 FAILED_ENCOUNTER = {
@@ -99,6 +100,50 @@ class GameContextTests(unittest.TestCase):
         self.assertIsNone(self.store.get_checkpoint())
         self.assertEqual(self.context_rows()[-1][:3], (2, "observation_interrupted", None))
         self.assertEqual(self.context_rows()[-1][3]["reason"], "context_sequence_gap")
+
+    def test_release_persists_without_presence_in_latest_inventory(self):
+        self.receive(inventory(1, CAPTURED), context(1, "context_state", dict(active=False, frame=110)),
+                     inventory(2), context(2, "pokemon_released", RELEASE),
+                     context(3, "context_state", dict(active=False, frame=200)), inventory(3))
+        _, released, ended = self.context_rows()
+        self.assertEqual(released[:3], (2, "pokemon_released", "0000007B:0000002A"))
+        self.assertEqual(released[3], {key: RELEASE[key] for key in ("species", "source", "frame", "prompt_frame")})
+        self.assertEqual(ended[:2], (4, "observation_interrupted"))
+        self.assertEqual(self.store.get_checkpoint()["sequence"], 3)
+        self.assertEqual(self.store.get_inventory()[0]["location"], {"type": "unknown"})
+        with closing(TrackerStorage(self.path, "context-test", "BPEE", run_mode="inspect")) as reopened:
+            observation, = reopened.get_recent_releases()
+        self.assertEqual((observation["pokemon_id"], observation["sequence"], observation["source"]),
+                         ("0000007B:0000002A", 2, {"type": "cursor"}))
+
+    def test_bad_release_evidence_is_rejected_before_storage(self):
+        for invalid in (
+            {"pid": True}, {"ot_id": 0x100000000}, {"species": 412}, {"prompt_frame": 180},
+            {"source": {"type": "cursor", "slot": 1}}, {"source": {"type": "party", "slot": 7}},
+            {"source": {"type": "box", "slot": 1}}, {"source": {"type": "box", "box": 15, "slot": 1}},
+        ):
+            with self.subTest(invalid=invalid):
+                self.receive(context(1, "pokemon_released", dict(RELEASE, **invalid)))
+        self.assertEqual(self.store.get_recent_releases(), [])
+        self.assertEqual([row[3]["reason"] for row in self.context_rows()], ["invalid_context"] * 8)
+
+    def test_release_retransmission_preserves_one_row_and_retry_boundary(self):
+        message = context(1, "pokemon_released", RELEASE)
+        self.receive(inventory(1, CAPTURED), message, message, inventory(2))
+        observation, = self.store.get_recent_releases()
+        self.assertEqual(observation["sequence"], 1)
+        self.assertEqual(self.context_rows()[-1][3]["reason"], "context_sequence_gap")
+        self.assertEqual(self.store.get_checkpoint()["sequence"], 1)
+        self.assertEqual(self.store.get_inventory()[0]["location"], {"type": "party", "slot": 1})
+
+    def test_release_write_failure_rolls_back_without_changing_inventory(self):
+        with self.store.db:
+            self.store.db.execute("""CREATE TRIGGER fail_release BEFORE INSERT ON context_events
+                WHEN NEW.type='pokemon_released' BEGIN SELECT RAISE(ABORT, 'write failed'); END""")
+        self.receive(inventory(1, CAPTURED), context(1, "pokemon_released", RELEASE), inventory(2))
+        self.assertEqual(self.store.get_recent_releases(), [])
+        self.assertEqual(self.context_rows()[-1][3]["reason"], "database_error")
+        self.assertEqual(self.store.get_checkpoint()["sequence"], 1)
 
     def test_reject_inconsistent_or_unbacked_capture(self):
         wrong = deepcopy(CAPTURE)

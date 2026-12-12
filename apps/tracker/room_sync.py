@@ -32,6 +32,18 @@ SCHEMA = (
 )
 
 
+def append_saved_releases(db):
+    """Append previously local releases without repacking acknowledged positions."""
+    db.execute("""INSERT INTO run_sync_log(run_id,session_id,context_sequence)
+        SELECT r.run_id,e.session_id,e.sequence FROM context_events e
+        JOIN sessions s ON s.id=e.session_id
+        JOIN run_sync_sources r ON r.run_id=s.run_id
+        LEFT JOIN run_sync_log l ON l.session_id=e.session_id AND l.context_sequence=e.sequence
+        WHERE e.type='pokemon_released' AND l.position IS NULL
+        ORDER BY s.rowid,e.sequence
+    """)
+
+
 def enroll_run(storage):
     """Give an existing writable tracker run a stable source ID and index its history."""
     with storage.db:
@@ -47,7 +59,8 @@ def enroll_run(storage):
                     FROM sessions s JOIN events e ON e.session_id=s.id WHERE s.run_id=?
                     UNION ALL
                     SELECT e.session_id,NULL,e.sequence,e.occurred_at,s.rowid
-                    FROM sessions s JOIN context_events e ON e.session_id=s.id WHERE s.run_id=?
+                    FROM sessions s JOIN context_events e ON e.session_id=s.id
+                    WHERE s.run_id=?
                 ) ORDER BY session_order,occurred_at,inventory_id,context_seq
             """, (storage.run_id, storage.run_id, storage.run_id))
         else:

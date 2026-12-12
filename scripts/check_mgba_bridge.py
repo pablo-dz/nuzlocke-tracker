@@ -45,12 +45,52 @@ EXPECTED = {
     "battle-interruptions": None,
     "badge-progress": None,
     "pc-transfer": None,
+    "pc-box-move": None,
+    "pc-release": None,
+    "pc-release-cancel": None,
+    "pc-release-held": None,
+    "pc-release-blocked": None,
+    "pc-release-party": None,
+    "pc-release-party-gap-before": None,
+    "pc-release-party-gap-after": None,
+    "pc-release-party-savestate": None,
+    "pc-release-party-legacy": None,
+    "pc-release-party-rewind": None,
+    "pc-release-party-resume": None,
     "badge-progression": None,
     "roxanne-gym": ("not_capture", None),
     "level-cap-crossing": ("not_capture", None),
     "level-cap-review": ("not_capture", None),
     "natural-level-crossing": ("not_capture", None),
     "rules-progression": ("not_capture", None),
+}
+
+PC_FINAL_LOCATIONS = {
+    "pc-transfer": {"type": "party", "slot": 2},
+    "pc-box-move": {"type": "box", "box": 2, "slot": 3},
+    "pc-release": {"type": "unknown"},
+    "pc-release-cancel": {"type": "box", "box": 1, "slot": 1},
+    "pc-release-held": {"type": "unknown"},
+    "pc-release-blocked": {"type": "box", "box": 1, "slot": 1},
+}
+
+PARTY_RELEASE_GAPS = {
+    "pc-release-party": [],
+    "pc-release-party-gap-before": [210],
+    "pc-release-party-gap-after": [60],
+    "pc-release-party-savestate": [],
+    "pc-release-party-legacy": [],
+    "pc-release-party-rewind": [],
+    "pc-release-party-resume": [],
+}
+
+RELEASE_SOURCES = {
+    "pc-release": {"type": "box", "box": 1, "slot": 1},
+    "pc-release-held": {"type": "cursor"},
+    "pc-release-party": {"type": "party", "slot": 1},
+    "pc-release-party-gap-after": {"type": "party", "slot": 1},
+    "pc-release-party-rewind": {"type": "party", "slot": 1},
+    "pc-release-party-resume": {"type": "party", "slot": 1},
 }
 
 EXPECTED_OPPORTUNITIES = {
@@ -95,8 +135,8 @@ def receive_connection(listener, storage, timeout):
 
 
 def receive(listener, database, timeout, scenario):
-    if scenario == RESUME_SCENARIO:
-        receive_with_room_outage(listener, database, timeout)
+    if scenario in {RESUME_SCENARIO, "pc-release-party-resume"}:
+        receive_with_room_outage(listener, database, timeout, scenario)
         return
     if scenario == "badge-progression":
         receive_badge_progression(listener, database, timeout)
@@ -131,16 +171,28 @@ def verify(database, scenario):
         checkpoint = storage.get_checkpoint()
         assert checkpoint and checkpoint["schema_version"] == 2
         assert all(event[0] != "context_state" for event in events)
+        releases = storage.get_recent_releases()
+        if scenario not in RELEASE_SOURCES:
+            assert not releases, releases
         losses = {data["reason"] for kind, _, data in events if kind == "observation_interrupted"}
         assert "transport_closed" in losses, losses
         encounters = [(identity, data) for kind, identity, data in events if kind == "encounter_result"]
         expected = EXPECTED[scenario]
         if scenario == "badge-progress":
             check_badge_progress(storage, events, losses, encounters)
-        elif scenario == "pc-transfer":
+        elif scenario in PC_FINAL_LOCATIONS:
             assert not encounters
             assert all(kind != "inventory_invalid" for kind, _, _ in events), events
-            identity = check_pc_transfers(storage)
+            identity = check_pc_inventory(storage, PC_FINAL_LOCATIONS[scenario])
+        elif scenario in PARTY_RELEASE_GAPS:
+            assert not encounters
+            assert all(kind != "inventory_invalid" for kind, _, _ in events), events
+            gaps = [data["frame"] - data["last_frame"] - 1 for kind, _, data in events
+                    if kind == "observation_interrupted" and data["reason"] == "frame_gap"]
+            assert gaps == PARTY_RELEASE_GAPS[scenario], events
+            if scenario == "pc-release-party-savestate":
+                assert losses == {"savestate_loaded", "transport_closed"}, losses
+            identity = check_party_release(storage)["pokemon_id"]
         elif expected is None:
             assert not encounters
             assert {"reset", "savestate_loaded", "frame_gap", "frame_rewind",
@@ -188,6 +240,35 @@ def verify(database, scenario):
                 kind = "observation_interrupted" if scenario == "battle-interruptions" else "encounter_result"
                 assert source == (kind,), source
             print("Capture opportunity verified:", opportunity["status"], flush=True)
+    if scenario in RELEASE_SOURCES:
+        expected_count = 2 if scenario in {"pc-release-party-rewind", "pc-release-party-resume"} else 1
+        assert len(releases) == expected_count, releases
+        for release in releases:
+            assert release["pokemon_id"] == identity and release["species"] == 280, releases
+            assert release["source"] == RELEASE_SOURCES[scenario], release
+            assert "pid" not in release and "ot_id" not in release, release
+        evidence = releases[0]
+        if scenario == "pc-release-party-gap-after":
+            gap, = (data for kind, _, data in events
+                    if kind == "observation_interrupted" and data["reason"] == "frame_gap")
+            assert evidence["frame"] <= gap["last_frame"], (evidence, gap)
+        if expected_count == 2:
+            latest, first = releases
+            assert (latest["frame"], latest["prompt_frame"]) == (first["frame"], first["prompt_frame"]), releases
+            if scenario == "pc-release-party-rewind":
+                assert latest["session_id"] == first["session_id"] and first["sequence"] < latest["sequence"]
+                first_index, latest_index = [index for index, event in enumerate(events)
+                                             if event[0] == "pokemon_released"]
+                assert any(kind == "observation_interrupted" and data["reason"] == "frame_rewind"
+                           for kind, _, data in events[first_index + 1:latest_index]), events
+            else:
+                assert latest["session_id"] != first["session_id"] and latest["sequence"] == first["sequence"]
+        location = evidence["source"]
+        label = ("PC cursor" if location["type"] == "cursor" else
+                 f"party slot {location['slot']}" if location["type"] == "party" else
+                 f"box {location['box']}, slot {location['slot']}")
+        check_cli(database, "--inspect", f"{label} | Torchic [{identity}]", f"Frames {evidence['prompt_frame']}")
+        print(f"Reopened SQLite with {len(releases)} release observation(s) from {location['type']}", flush=True)
     if scenario == "wild-capture-to-pc":
         box = result["location"]
         opponent, = result["battle"]["encounter"]["opponents"]
@@ -197,6 +278,14 @@ def verify(database, scenario):
         check_cli(database, "--inspect", "Saved progress at ", "Badges: 0/8 (mask 0x00) | League cleared: no")
     if scenario == "pc-transfer":
         check_cli(database, "--inspect", "party slot 2 | Torchic ", f"[{identity}] | Level 8")
+    if scenario == "pc-box-move":
+        check_cli(database, "--inspect", "box 2, slot 3 | Torchic ", f"[{identity}] | Level 8")
+    if scenario in {"pc-release", "pc-release-held"}:
+        check_cli(database, "--inspect", "last known box 1, slot 1 | Torchic ", f"[{identity}]")
+    if scenario in {"pc-release-cancel", "pc-release-blocked"}:
+        check_cli(database, "--inspect", "box 1, slot 1 | Torchic ", f"[{identity}] | Level 8")
+    if scenario in PARTY_RELEASE_GAPS:
+        check_cli(database, "--inspect", "last known party slot 1 | Torchic ", f"[{identity}]")
     review = {
         "level-cap-crossing": ("VIOLATION | Level cap", "Level 8 -> 9 crossed cap 8 | event #"),
         "level-cap-review": ("REVIEW | Level cap", "Observed at level 8 above cap 7"),
@@ -208,7 +297,8 @@ def verify(database, scenario):
     }
     if scenario in review:
         check_cli(database, "--review", *review[scenario])
-    if scenario in SHARED_RULES or scenario in {"roxanne-gym", "wild-capture-to-pc", "pc-transfer"}:
+    if (scenario in SHARED_RULES or scenario in PC_FINAL_LOCATIONS or scenario in PARTY_RELEASE_GAPS
+            or scenario in {"roxanne-gym", "wild-capture-to-pc"}):
         verify_shared_view(database, scenario)
     print(f"TCP + SQLite verified for {scenario} ({len(events)} durable context events)", flush=True)
 
@@ -223,6 +313,7 @@ def verify_shared_view(database, scenario):
     with closing(TrackerStorage(database, "headless-context", "BPEE")) as storage:
         source_id = enroll_run(storage)
         journal = read_batch(storage, 0)["facts"]
+        released = check_party_release(storage) if scenario in PARTY_RELEASE_GAPS else None
         cursor = journal[-1]["position"]
         _, expected_view = read_room_view(storage, cursor, None)
         with room_http_server(room_db) as port:
@@ -233,9 +324,27 @@ def verify_shared_view(database, scenario):
             client = RoomClient(f"http://127.0.0.1:{port}", room_id, token)
             with background_sync(database, storage.run_id, storage.game_code, source_id, client):
                 wait_for_room_cursor(room_db, room_id, player_id, cursor, require_view=True)
-                view = room_request(port, observer, "GET", f"{path}/view?player_id={player_id}")["observation"]
+                projection = room_request(port, observer, "GET", f"{path}/view?player_id={player_id}&include_releases=1")
+                view = projection["observation"]
                 facts = room_request(port, observer, "GET", f"{path}/facts?player_id={player_id}")["facts"]
     assert view == expected_view and facts == journal
+    release_facts = [fact for fact in facts if fact["kind"] == "pokemon_released"]
+    assert projection["releases"] == {"items": release_facts[::-1], "has_more": False}
+    if scenario in RELEASE_SOURCES:
+        assert release_facts and all(fact["payload"]["source"] == RELEASE_SOURCES[scenario] for fact in release_facts)
+        print(f"Room observer verified {len(release_facts)} shared release observation(s)", flush=True)
+    if released is not None:
+        inventory = view["inventory"]
+        assert inventory["unknown_count"] == 1, inventory
+        assert all(item["pokemon_id"] != released["pokemon_id"] for item in inventory["items"]), inventory
+        party, = (item for item in inventory["items"] if item["location"] == "party")
+        assert (party["slot"], party["level"]) == (1, 8), party
+        assert [fact for fact in facts if fact["pokemon_id"] == released["pokemon_id"]] == release_facts, facts
+        room_gaps = [fact["payload"]["frame"] - fact["payload"]["last_frame"] - 1 for fact in facts
+                     if fact["kind"] == "observation_interrupted" and fact["payload"]["reason"] == "frame_gap"]
+        assert room_gaps == PARTY_RELEASE_GAPS[scenario], facts
+        print(f"Room member verified the compacted party and recorded gaps: {room_gaps}", flush=True)
+        return
     if scenario == "roxanne-gym":
         check_roxanne_progression(view, facts)
         return
@@ -246,6 +355,22 @@ def verify_shared_view(database, scenario):
         withdrawn, = (item for item in view["inventory"]["items"] if item["pokemon_id"] == withdrawal["pokemon_id"])
         assert (withdrawn["location"], withdrawn["slot"], withdrawn["level"]) == ("party", 2, 8), withdrawn
         print("Room member verified both transfer facts and the returning Pokémon's level", flush=True)
+        return
+    if scenario in PC_FINAL_LOCATIONS:
+        inventory = view["inventory"]
+        deposit, = (fact for fact in facts if fact["kind"] == "POKEMON_LOCATION_CHANGED")
+        target = [item for item in inventory["items"] if item["pokemon_id"] == deposit["pokemon_id"]]
+        assert [fact for fact in facts if fact["pokemon_id"] == deposit["pokemon_id"]] == [deposit, *release_facts]
+        final_slot = PC_FINAL_LOCATIONS[scenario]
+        if final_slot["type"] == "unknown":
+            assert not target and inventory["unknown_count"] == 1, inventory
+            print("Room member sees one unobserved Pokémon alongside the release evidence", flush=True)
+        else:
+            boxed, = target
+            assert inventory["unknown_count"] == 0, inventory
+            assert (boxed["location"], boxed["box"], boxed["slot"], boxed["level"]) == (
+                "box", final_slot["box"], final_slot["slot"], 8), boxed
+            print("Room member verified the PC slot and level with only the deposit in the journal", flush=True)
         return
     if scenario == "wild-capture-to-pc":
         capture, = (fact for fact in facts if fact["kind"] == "encounter_result")
@@ -267,20 +392,38 @@ def verify_shared_view(database, scenario):
     print(f"Room member verified {category} evidence in the synchronized journal", flush=True)
 
 
-def check_pc_transfers(storage):
+def check_party_release(storage):
+    inventory = storage.get_inventory()
+    released, = (entry for entry in inventory if entry["location"]["type"] == "unknown")
+    survivor, = (entry for entry in inventory if entry["location"]["type"] == "party")
+    first_slot = {"type": "party", "slot": 1}
+    assert released["last_known_location"] == survivor["location"] == first_slot
+    assert released["pokemon"]["species"] == survivor["pokemon"]["species"] == 280
+    assert released["pokemon"]["pid"] == survivor["pokemon"]["pid"]
+    assert released["pokemon"]["ot_id"] != survivor["pokemon"]["ot_id"]
+    assert not storage.db.execute("SELECT type FROM events WHERE pokemon_id=?", (released["pokemon_id"],)).fetchall()
+    return released
+
+
+def check_pc_inventory(storage, final_slot):
     changes = [(identity, json.loads(raw)["data"]) for identity, raw in storage.db.execute(
         "SELECT pokemon_id,payload FROM events WHERE type='POKEMON_LOCATION_CHANGED' ORDER BY id")]
     first_slot = {"type": "party", "slot": 1}
     box = {"type": "box", "box": 1, "slot": 1}
-    final_slot = {"type": "party", "slot": 2}
-    assert len(changes) == 2, f"Expected two durable PC transfers, got {changes}"
-    (identity, deposit), (withdrawn, withdrawal) = changes
-    assert identity == withdrawn and deposit == {"before": first_slot, "after": box}, changes
-    assert withdrawal == {"before": box, "after": final_slot}, changes
+    assert changes, "Expected a durable deposit"
+    identity, _ = changes[0]
+    expected = [(identity, {"before": first_slot, "after": box})]
+    if final_slot["type"] == "party":
+        expected.append((identity, {"before": box, "after": final_slot}))
+    assert changes == expected, changes
     current, = (entry for entry in storage.get_inventory() if entry["pokemon_id"] == identity)
-    assert current["location"] == final_slot and current["pokemon"]["level"] == 8, current
+    last_known = box if final_slot["type"] == "unknown" else final_slot
+    assert current["location"] == final_slot and current["last_known_location"] == last_known, current
     pokemon = current["pokemon"]
-    assert get_catalog(storage.game_code).boxed_level(pokemon["species"], pokemon["experience"]) == pokemon["level"]
+    level = get_catalog(storage.game_code).boxed_level(pokemon["species"], pokemon["experience"])
+    assert pokemon["species"] == 280 and level == 8, current
+    if final_slot["type"] == "party":
+        assert pokemon["level"] == level, current
     return identity
 
 
@@ -340,8 +483,8 @@ def check_roxanne_progression(view, facts):
     print("Room verified Roxanne's victory, the preserved level-eight violation and the new level-ten cap", flush=True)
 
 
-def receive_with_room_outage(listener, database, timeout):
-    room_id, player_id = str(uuid4()), str(uuid4())
+def receive_with_room_outage(listener, database, timeout, scenario):
+    room_id, player_id, observer_id = (str(uuid4()) for _ in range(3))
     room_db = database.with_name("rooms.sqlite3")
     path = f"/v1/rooms/{room_id}"
     failed_send = Event()
@@ -359,14 +502,18 @@ def receive_with_room_outage(listener, database, timeout):
     }, "BPEE")
     with closing(RoomStore(room_db)) as rooms:
         token = rooms.provision_player(player_id)
+        observer = rooms.provision_player(observer_id)
         outsider = rooms.provision_player(str(uuid4()))
+    rules = {"capture_zones": (zones, False, True)} if scenario == RESUME_SCENARIO else None
     with ExitStack() as sync:
         with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode="start",
-                                    initial_rules={"capture_zones": (zones, False, True)})) as storage:
+                                    initial_rules=rules)) as storage:
             source_id = enroll_run(storage)
             with room_http_server(room_db) as port:
                 room_request(port, token, "POST", "/v1/rooms",
                              {"room_id": room_id, "name": "Route 101", "display_name": "Player"})
+                room_request(port, token, "POST", f"{path}/members",
+                             {"player_id": observer_id, "display_name": "Observer"})
                 client = OutageClient(f"http://127.0.0.1:{port}", room_id, token)
                 sync.enter_context(background_sync(database, storage.run_id, storage.game_code, source_id, client))
                 receive_connection(listener, storage, timeout)
@@ -377,7 +524,7 @@ def receive_with_room_outage(listener, database, timeout):
         with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode="resume")) as storage:
             receive_connection(listener, storage, timeout)
             pending = read_batch(storage, acknowledged)["facts"]
-            assert pending, "Expected the second capture to be saved while the room is offline"
+            assert pending, "Expected more evidence to be saved while the room is offline"
         assert failed_send.wait(timeout=4), "Expected a failed HTTP delivery while the room is offline"
         with closing(RoomStore(room_db)) as rooms:
             assert rooms.get_run(room_id, player_id).last_position == acknowledged
@@ -385,9 +532,21 @@ def receive_with_room_outage(listener, database, timeout):
             wait_for_room_cursor(room_db, room_id, player_id, pending[-1]["position"], require_view=True)
             retried = room_request(port, token, "POST", f"{path}/facts", first)
             assert retried["last_position"] == pending[-1]["position"], retried
-            observed = room_request(port, token, "GET", f"{path}/facts")["facts"]
-            view = room_request(port, token, "GET", f"{path}/view")["observation"]
+            observed = room_request(port, observer, "GET", f"{path}/facts?player_id={player_id}")["facts"]
+            view_path = f"{path}/view?player_id={player_id}&include_releases=1"
+            projection = room_request(port, observer, "GET", view_path)
+            room_request(port, outsider, "GET", view_path, expected=404)
+            view = projection["observation"]
     assert observed == first["facts"] + pending, observed
+    if scenario == "pc-release-party-resume":
+        outcomes = [fact for fact in observed if fact["kind"] == "pokemon_released"]
+        assert len(outcomes) == 2 and outcomes[0]["session_id"] != outcomes[1]["session_id"], outcomes
+        assert outcomes[0]["pokemon_id"] == outcomes[1]["pokemon_id"], outcomes
+        assert [fact for fact in pending if fact["kind"] == "pokemon_released"] == outcomes[1:]
+        assert projection["releases"] == {"items": outcomes[::-1], "has_more": False}, projection
+        assert view["inventory"]["unknown_count"] == 1, view
+        print("Room observer recovered the real release recorded during the outage, with no duplicate", flush=True)
+        return
     outcomes = [fact for fact in observed if fact["kind"] == "encounter_result"]
     assert len(outcomes) == 2 and outcomes[0]["session_id"] != outcomes[1]["session_id"], outcomes
     assert outcomes[0]["pokemon_id"] == outcomes[1]["pokemon_id"] and outcomes[0]["pokemon_id"] is not None

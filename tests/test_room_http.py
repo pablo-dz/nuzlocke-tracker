@@ -155,5 +155,5 @@ class RoomHTTPTests(unittest.TestCase):
             self.store.db.execute("PRAGMA user_version=2")
         with closing(RoomStore(self.server.database)) as upgraded:
             token = upgraded.provision_player(self.owner)
-            self.assertEqual(upgraded.db.execute("PRAGMA user_version").fetchone(), (4,))
+            self.assertEqual(upgraded.db.execute("PRAGMA user_version").fetchone(), (5,))
         self.assertEqual(self.request("GET", self.path, token)[0], 200)

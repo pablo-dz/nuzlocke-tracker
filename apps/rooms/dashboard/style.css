@@ -100,5 +100,7 @@ summary { color: var(--green); cursor: pointer; }
   .players nav { flex-direction: row; flex-wrap: wrap; }
   .share-row { flex-wrap: wrap; }
   .details, .progress { padding: 16px; }
+  .tabs { flex-wrap: wrap; gap: 0; padding: 0 8px; }
+  .tabs button { padding-inline: 8px; }
   .pokemon-level { margin-left: 0; }
 }

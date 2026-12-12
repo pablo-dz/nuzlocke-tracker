@@ -37,6 +37,18 @@ SCENARIOS = {
     "prepare-oldale": Scenario(1360, "prepare-oldale.lua", save_state="oldale.ss0"),
     "oldale-center": Scenario(180, "oldale-center.lua", load_state="oldale.ss0"),
     "pc-transfer": Scenario(2800, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-box-move": Scenario(2500, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release": Scenario(2900, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-cancel": Scenario(2900, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-held": Scenario(3050, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-blocked": Scenario(3450, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-party": Scenario(2100, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-party-gap-before": Scenario(2100, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-party-gap-after": Scenario(2100, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-party-savestate": Scenario(2100, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-party-legacy": Scenario(2100, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-party-rewind": Scenario(3100, "pc-transfer.lua", load_state="oldale.ss0"),
+    "pc-release-party-resume": Scenario(2100, "pc-transfer.lua", load_state="oldale.ss0"),
     "badge-progress": Scenario(56, "badge-progress.lua", load_state="oldale.ss0"),
     "badge-progression": Scenario(3600, "badge-progress.lua", load_state="oldale.ss0"),
     "roxanne-gym": Scenario(15500, "roxanne-gym.lua", load_state="oldale.ss0"),
@@ -167,6 +179,7 @@ def run_scenario(args, name):
             replays = {
                 "wild-capture-resume": ("wild-capture", "wild-capture"),
                 "badge-progression": (name, "badge-progression-resume"),
+                "pc-release-party-resume": ("pc-release-party", "pc-release-party"),
             }.get(name, (name,))
             with receiver as (database, bridge_port):
                 for replay in replays:

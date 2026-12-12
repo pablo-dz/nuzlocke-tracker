@@ -1,6 +1,7 @@
 """Validate the versioned batches accepted by the room persistence layer."""
 
 import json
+import re
 
 
 FACT_FIELDS = {"position", "session_id", "sequence", "event_id", "event_index",
@@ -12,6 +13,31 @@ def cursor(value):
     if type(value) is not int or not 0 <= value <= 2**63 - 1:
         raise ValueError("Invalid synchronization cursor")
     return value
+
+
+def _validate_release(fact, event_index):
+    identity = fact["pokemon_id"]
+    if (event_index != -1 or fact["sequence"] == 0 or identity is None
+            or not re.fullmatch(r"[0-9A-F]{8}:[0-9A-F]{8}", identity)):
+        raise ValueError("Invalid release evidence reference")
+    payload = fact["payload"]
+    if (payload.keys() != {"species", "source", "prompt_frame", "frame"}
+            or not 1 <= cursor(payload["species"]) <= 411
+            or cursor(payload["prompt_frame"]) >= cursor(payload["frame"])):
+        raise ValueError("Invalid release evidence")
+
+    source = payload["source"]
+    if not isinstance(source, dict):
+        raise ValueError("Invalid release source")
+    kind = source.get("type")
+    if kind == "cursor" and source.keys() == {"type"}:
+        return
+    if kind == "party" and source.keys() == {"type", "slot"} and 1 <= cursor(source["slot"]) <= 6:
+        return
+    if (kind == "box" and source.keys() == {"type", "slot", "box"}
+            and 1 <= cursor(source["slot"]) <= 30 and 1 <= cursor(source["box"]) <= 14):
+        return
+    raise ValueError("Invalid release source")
 
 
 def batch_records(batch):
@@ -45,6 +71,8 @@ def batch_records(batch):
             raise ValueError("Invalid Pokémon identity")
         if not isinstance(fact["payload"], dict):
             raise ValueError("Invalid synchronization fact payload")
+        if fact["kind"] == "pokemon_released":
+            _validate_release(fact, index)
         body = json.dumps({key: value for key, value in fact.items() if key not in KEY_FIELDS},
                           sort_keys=True, separators=(",", ":"), allow_nan=False)
         if len(body) > 16384:

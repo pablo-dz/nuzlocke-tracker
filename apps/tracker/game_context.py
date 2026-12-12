@@ -152,14 +152,38 @@ def progress_event(previous, sample, frame):
     return "progress_observed", dict(sample, frame=frame, transition=transition)
 
 
+def release_evidence(data):
+    frame = _integer(data, "frame", 1, FRAME)
+    source = record(data.get("source"))
+    kind = choice(source.get("type"), ("box", "cursor", "party"))
+    location = {"type": kind}
+    if kind != "cursor":
+        location["slot"] = _integer(source, "slot", 1, 6 if kind == "party" else 30)
+    if kind == "box":
+        location["box"] = _integer(source, "box", 1, 14)
+    if source != location:
+        raise ValueError("Invalid release source fields")
+
+    result = {
+        "pid": _integer(data, "pid", 0, UINT32),
+        "ot_id": _integer(data, "ot_id", 0, UINT32),
+        "species": _integer(data, "species", 1, 411),
+        "source": location,
+        "prompt_frame": _integer(data, "prompt_frame", 0, frame - 1),
+        "frame": frame,
+    }
+    return result, pokemon_id(result)
+
+
 def validate_context(message, inventory):
-    """Return the sequence, kind, compact data and optional captured identity."""
+    """Return the sequence, kind, compact data and optional Pokémon identity."""
     if (type(message.get("schema_version")) is not int or message["schema_version"] != 3
             or message.get("type") != "game_context" or message.get("game_code") != "BPEE"):
         raise ValueError("Unsupported context protocol")
     sequence = _integer(message, "sequence", 1, FRAME - 1)
     kind = choice(message.get("kind"),
-                  ("context_state", "inventory_invalid", "observation_interrupted", "encounter_result"))
+                  ("context_state", "inventory_invalid", "observation_interrupted", "encounter_result",
+                   "pokemon_released"))
     data = record(message.get("data"))
     identity = None
     if kind == "context_state":
@@ -195,6 +219,8 @@ def validate_context(message, inventory):
             result["candidate_outcome"] = _integer(data, "candidate_outcome", 1, 255)
         if "encounter" in data:
             result["encounter"] = evidence(data["encounter"], result["first_frame"], result["last_frame"])
-    else:
+    elif kind == "encounter_result":
         result, identity = capture_result(data, inventory)
+    else:
+        result, identity = release_evidence(data)
     return sequence, kind, result, identity

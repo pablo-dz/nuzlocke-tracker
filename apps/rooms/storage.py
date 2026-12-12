@@ -13,7 +13,7 @@ from .sync import batch_records, cursor, decode_record
 from .view import ViewConflict, merge_box_levels, view_record
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 APPLICATION_ID = 0x4E5A524D  # NZRM
 SCHEMA = (
     """CREATE TABLE rooms (
@@ -71,6 +71,9 @@ VIEW_SCHEMA = """CREATE TABLE room_views (
     PRIMARY KEY (room_id, player_id),
     FOREIGN KEY (room_id, player_id) REFERENCES room_runs(room_id, player_id)
 ) WITHOUT ROWID"""
+RELEASE_KIND = "json_extract(body, '$.kind') = 'pokemon_released'"
+RELEASE_INDEX = f"""CREATE INDEX IF NOT EXISTS idx_room_releases
+    ON room_facts(room_id, player_id, position) WHERE {RELEASE_KIND}"""
 
 
 @dataclass(frozen=True)
@@ -146,6 +149,8 @@ class RoomStore:
                     self.db.execute(ACCESS_SCHEMA)
                 if version < 4:
                     self.db.execute(VIEW_SCHEMA)
+                if version < 5:
+                    self.db.execute(RELEASE_INDEX)
                     self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         except Exception:
             self.db.close()
@@ -332,8 +337,20 @@ class RoomStore:
                                body=excluded.body""", (*key, position, sequence, received_at, body))
             return received_at
 
-    def get_view(self, room_id, player_id):
+    def get_view(self, room_id, player_id, *, include_releases=False):
+        room_id = _identifier(room_id, "Room ID")
+        player_id = _identifier(player_id, "Player ID")
         row = self.db.execute("SELECT received_at,body FROM room_views WHERE room_id=? AND player_id=?",
-                              (_identifier(room_id, "Room ID"), _identifier(player_id, "Player ID"))).fetchone()
-        if row is not None:
-            return {"received_at": row[0], "observation": json.loads(row[1])}
+                              (room_id, player_id)).fetchone()
+        if row is None:
+            return None
+        observation = json.loads(row[1])
+        result = {"received_at": row[0], "observation": observation}
+        if include_releases:
+            rows = self.db.execute(f"""SELECT position,session_id,sequence,event_index,body
+                FROM room_facts INDEXED BY idx_room_releases
+                WHERE room_id=? AND player_id=? AND position<=? AND {RELEASE_KIND}
+                ORDER BY position DESC LIMIT 21
+            """, (room_id, player_id, observation["position"])).fetchall()
+            result["releases"] = {"items": [decode_record(row) for row in rows[:20]], "has_more": len(rows) > 20}
+        return result

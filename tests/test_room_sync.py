@@ -140,3 +140,43 @@ class RoomSyncTests(unittest.TestCase):
         with closing(RoomStore(self.remote)) as rooms:
             self.assertEqual(len(rooms.list_members(self.room_id)), 2)
             self.assertEqual(rooms.bind_run(self.room_id, self.owner_id, source, "BPEE").source_id, source)
+
+    def test_release_backfill_appends_to_acknowledged_history_after_v10_upgrade(self):
+        self.bind_owner()
+        session = self.first_session()
+        release = {"species": 280, "source": {"type": "cursor"}, "prompt_frame": 10, "frame": 20}
+        with self.tracker.db:
+            self.tracker.db.execute("DROP TRIGGER sync_context_fact")
+            self.tracker.db.execute("""CREATE TRIGGER sync_context_fact AFTER INSERT ON context_events
+                WHEN NEW.type <> 'pokemon_released' BEGIN
+                INSERT INTO run_sync_log(run_id,session_id,context_sequence)
+                SELECT r.run_id,NEW.session_id,NEW.sequence FROM sessions s
+                JOIN run_sync_sources r ON r.run_id=s.run_id WHERE s.id=NEW.session_id;
+            END""")
+            self.tracker.db.execute("PRAGMA user_version=10")
+        self.tracker.record_context_event(session, 4, "pokemon_released", release, "00000064:00000001")
+        self.tracker.record_context_event(session, 5, "observation_interrupted", {"reason": "frame_gap"})
+        before = read_batch(self.tracker, 0)
+        acknowledged = self.rooms.apply_batch(self.room_id, self.owner_id, before)
+        self.assertNotIn("pokemon_released", [fact["kind"] for fact in before["facts"]])
+        with closing(TrackerStorage(self.local, "emerald", "BPEE", run_mode="resume")) as tracker:
+            backfill = read_batch(tracker, acknowledged)
+            fact, = backfill["facts"]
+            self.assertEqual((fact["session_id"], fact["sequence"], fact["payload"]), (session, 4, release))
+            last = self.rooms.apply_batch(self.room_id, self.owner_id, backfill)
+            self.assertGreater(last, acknowledged)
+            self.assertEqual(self.rooms.apply_batch(self.room_id, self.owner_id, before), last)
+            tracker.record_context_event(session, 6, "pokemon_released", release, "00000064:00000001")
+            live, = read_batch(tracker, last)["facts"]
+            self.assertEqual((live["kind"], live["sequence"]), ("pokemon_released", 6))
+        with closing(TrackerStorage(self.local, "emerald", "BPEE", run_mode="resume")) as tracker:
+            self.assertEqual(read_batch(tracker, acknowledged)["facts"], [fact, live])
+        with closing(TrackerStorage(self.local, "other-run", "BPEE")) as tracker:
+            new_session = tracker.start_session()
+            tracker.record_context_event(new_session, 0, "context_started", {})
+            tracker.record_context_event(new_session, 1, "pokemon_released", release, "00000064:00000001")
+            enroll_run(tracker)
+            self.assertEqual([fact["kind"] for fact in read_batch(tracker, 0)["facts"]],
+                             ["context_started", "pokemon_released"])
+            local, = tracker.get_recent_releases()
+            self.assertEqual(local["session_id"], new_session)
