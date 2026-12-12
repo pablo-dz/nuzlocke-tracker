@@ -30,7 +30,9 @@ Si `.local` está oculta en el selector de archivos de macOS, pulsa `⌘ + ⇧ +
 
 ### 3. Mira lo que registró
 
-Desde otra terminal en la carpeta del repositorio, consulta el último equipo, PC y progreso guardados. El nivel de los Pokémon del PC también aparece cuando se puede calcular con su experiencia guardada.
+Desde otra terminal en la carpeta del repositorio, consulta el último equipo, PC y progreso guardados. Para cada Pokémon del PC verás su caja, su ranura y su nivel cuando se pueda calcular. Si lo mueves a otra caja, el inventario muestra la nueva ubicación cuando lo colocas.
+
+Si un Pokémon deja de aparecer en el equipo o el PC, el tracker conserva su última ubicación conocida. Si activas las liberaciones experimentales, las que confirme Emerald se guardan y puedes consultarlas con `--inspect` o en la pestaña **Liberaciones** de tu sala. [Cómo activar las liberaciones](docs/PROJECT_CONTEXT.md#lectura-de-memoria-y-semántica)
 
 ```sh
 python3 apps/tracker/main.py --inspect mi-partida

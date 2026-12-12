@@ -18,9 +18,10 @@ end
 
 local M = {}
 
-function M.new(core, send)
+function M.new(core, send, release_evidence)
     local reader = encounter.new(core)
     local progress_reader = progress.new(core)
+    local release_reader = release_evidence and require("games.emerald.release").new(core)
     local reconciler, player_ot = capture.new(nil), nil
     local sequence = 0
     local last_state
@@ -36,6 +37,7 @@ function M.new(core, send)
     local function signal_loss(event)
         last_state = nil
         progress_reader.reset()
+        if release_reader then release_reader.interrupt() end
         emit("observation_interrupted", event)
     end
 
@@ -85,11 +87,16 @@ function M.new(core, send)
         local inventory = sample_inventory(gap, type(progress_update) == "table")
         local result = reconciler.update(at, sample, inventory, first, second)
         if result then emit("encounter_result", result) end
+        if release_reader then
+            local release = release_reader.update()
+            if release then emit("pokemon_released", release) end
+        end
         if progress_update == nil then publish_state(sample, at) end
     end
 
     function bridge.inventory_invalid()
         -- Battle observation continues; only the physical inventory stream lost continuity.
+        if release_reader then release_reader.interrupt() end
         emit("inventory_invalid", {frame = core:currentFrame()})
     end
 

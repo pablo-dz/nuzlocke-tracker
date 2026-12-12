@@ -1,12 +1,12 @@
 # Nuzlocke Tracker — roadmap y continuidad
 
-Última auditoría local: 11 de diciembre de 2026. La [PR #10](https://github.com/pablo-dz/nuzlocke-tracker/pull/10) se fusionó en `develop` como `a0763fd`. La [PR #11](https://github.com/pablo-dz/nuzlocke-tracker/pull/11) se fusionó como `7ec0abe`. Se verificó que incluye `3d36aeb` (optimización de lecturas del PC y benchmark).
+Última auditoría local del 12 de diciembre de 2026. La PR #12 se fusionó en `develop` como `74df28e`. La ascendencia incluye `2ac92df` (niveles del PC), `09b30b5` (traslados entre equipo y PC) y el cambio previo de rendimiento `3d36aeb`. [PR #12](https://github.com/pablo-dz/nuzlocke-tracker/pull/12)
 
 La prioridad es completar el tracker automático, primero en local y luego en salas multijugador. El PvP se retomará cuando el tracker esté validado de extremo a extremo.
 
 ## Próximo paso
 
-Los niveles del PC y los traslados equipo ↔ PC quedan en commits locales separados en `feature/emerald-pc-levels`. El siguiente paso es preparar ambos para revisión en `develop`.
+Entregar para revisión el bloque del PC y de las liberaciones consolidado en la rama local `test/emerald-pc-box-move`. La publicación está pendiente de autorización. Después, retomar el recorrido normal de Emerald con reglas activas en una sala de dos equipos, según el criterio de la fase 6.
 
 ## Estado por fases
 
@@ -40,7 +40,7 @@ Los niveles del PC y los traslados equipo ↔ PC quedan en commits locales separ
 | 4.2 | Vincular partidas locales y definir el contrato de sincronización | Validado entre dos SQLite con eventos de dos sesiones reales de mGBA |
 | 4.3 | Transporte y acceso a salas | API HTTP validada en loopback con credenciales y hechos de mGBA |
 | 4.4 | Cliente de sincronización y reconexión del tracker | Validado con una captura real durante una caída de la API y recuperación posterior |
-| 4.5 | Inventario, progreso y decisiones compartidas | Vista por jugador validada por HTTP con datos de Emerald |
+| 4.5 | Inventario, progreso y decisiones compartidas | Vista por jugador validada por HTTP con datos de Emerald, incluida la ranura final de un movimiento entre cajas |
 | 4.6 | Acceso seguro entre equipos y validación de salas | Validado por HTTPS con dos equipos físicos y dos partidas de Emerald |
 | 5 | Interfaz del tracker y experiencia multijugador | En curso |
 | 5.1 | Vista web de una sala existente | Validada en Chrome de escritorio y a ancho móvil con la API local |
@@ -597,7 +597,96 @@ En `wild-capture-to-pc --check-bridge`, el Wurmple salvaje de nivel 3 llegó al 
 
 Antes del ajuste, el puente marcó el inventario inválido durante el depósito y perdió ese evento. Emerald recalcula el contador del equipo al cerrar el PC. En esa pantalla, el lector del perfil verificado usa las marcas de las seis ranuras y conserva los controles de integridad. Ahora SQLite y la sala guardan los dos traslados del mismo Pokémon. La prueba comprueba que no aparezcan capturas ni lecturas inválidas en el recorrido.
 
-Pasaron las 165 pruebas Python, ocho suites por versión de Lua, y las regresiones de captura al PC, inventario inválido, recuperación de sala e interrupciones. El benchmark corto con 420 Pokémon en el PC conservó sus conteos de escaneos y snapshots. El recorrido cubre los menús de depósito y retiro. Queda pendiente probar el movimiento entre cajas y revisar la evidencia de liberaciones.
+Pasaron las 165 pruebas Python, ocho suites por versión de Lua, y las regresiones de captura al PC, inventario inválido, recuperación de sala e interrupciones. El benchmark corto con 420 Pokémon en el PC conservó sus conteos de escaneos y snapshots. El recorrido cubre los menús de depósito y retiro.
+
+### Movimiento entre cajas
+
+`python3 scripts/run_mgba_experiment.py pc-box-move --check-bridge` reutiliza la copia de Oldale y cambia el retiro por la opción nativa de mover Pokémon. En mGBA 0.10.5 con Emerald BPEE rev. 0, Torchic pasó de la caja 1, ranura 1, a la caja 2, ranura 3, con el mismo PID, OT, especie y experiencia. Mientras lo sostenía el cursor, su ubicación quedó temporalmente sin observar. Tras colocarlo, SQLite, `--inspect` y la vista consultada por otro miembro de la sala mostraron la ranura final y el nivel 8. El único hecho durable de traslado fue el depósito inicial. El replay truncado a 2.000 frames falló con el Pokémon todavía sin colocar.
+
+Una prueba de integración con snapshots sintéticos publicó la ubicación inicial, la ausencia temporal y la ranura final con el mismo cursor del historial. La sala aceptó la secuencia de inventario posterior y rechazó el reenvío de la vista intermedia. En el replay real se consultó la sala después de completar el movimiento. Pasaron 166 pruebas Python, ocho suites en cada versión de Lua (5.4.7 y 5.5.1), y las regresiones de depósito y retiro y de captura al PC con `--check-bridge`. El escenario nuevo tardó 1,33 s de pared en loopback, incluidas las copias, mGBA, SQLite y HTTP. Queda pendiente medir la latencia en LAN.
+
+### Liberación confirmada y cancelada desde una caja
+
+`python3 scripts/run_mgba_experiment.py pc-release --check-bridge` y `pc-release-cancel --check-bridge` reutilizan la copia de Oldale y el depósito inicial. Ambos entran por el menú nativo de movimiento de Pokémon y verifican el estado de confirmación con Torchic en la caja 1, ranura 1. El ensayo de confirmación verifica `Task_ReleaseMon` en el estado 4 y la ranura borrada. El de cancelación verifica el regreso a la tarea principal del PC con el mismo Pokémon en la ranura. Ambos cierran la pantalla del PC. La identificación de la tarea está acotada a la ROM BPEE rev. 0 verificada por el runner. Emerald puede mostrar un mensaje de liberación también en la rama de retorno forzoso. [Referencia de la tarea de almacenamiento](https://github.com/pret/pokeemerald/blob/6794a61/src/pokemon_storage_system.c)
+
+| Recorrido real | Señal del detector y resultado final |
+|---|---|
+| Confirmar | `POKEMON_NO_LONGER_OBSERVED` desde la caja 1, ranura 1. SQLite conserva esa última ubicación y marca la actual como `unknown`. La sala muestra un Pokémon sin observar |
+| Cancelar | Torchic permanece en la caja 1, ranura 1, con nivel 8 visible en la terminal y la sala |
+| Mover entre cajas | La misma señal de ausencia del caso confirmado, seguida de `POKEMON_OBSERVED_AGAIN` al colocar a Torchic en la caja 2, ranura 3 |
+
+En los tres casos el depósito es el único hecho durable de esa identidad. El puente de producción observa el inventario y carece del oráculo nativo que usa la prueba.
+
+Pasaron 166 pruebas Python, ocho suites por versión de Lua y cinco recorridos con `--check-bridge`, incluidos depósito y retiro y captura al PC. Los dos controles truncados a 2.030 frames observaron el menú y fallaron al faltar la resolución. Los casos de confirmación y cancelación tardaron 1,52 s y 1,74 s de pared en loopback. El puente aceptó cinco snapshots frente a cuatro. La desaparición produjo un snapshot adicional de 2.158 bytes JSON en este fixture. Las mediciones cubren estos recorridos locales e incluyen el arranque y la verificación HTTP.
+
+### Liberación desde el cursor y rechazo por Surf
+
+`python3 scripts/run_mgba_experiment.py pc-release-held --check-bridge` y `pc-release-blocked --check-bridge` depositan y levantan al mismo Torchic mediante los menús de Emerald. Para reproducir el rechazo, el ensayo modifica un movimiento en la copia privada antes de conectar el puente, valida el checksum a través del lector y verifica que el Pokémon por liberar sea el único que conoce Surf. El juego ejecuta la comprobación de liberación y todos los cambios posteriores.
+
+| Resultado nativo | Evidencia observada en BPEE rev. 0 | Inventario y sala |
+|---|---|---|
+| Liberación desde el cursor | En el estado 1 la marca de retención está activa y el búfer contiene el PID y OT de Torchic. En el estado 4 la marca se desactiva y esos bytes siguen en el búfer | El puente ve la ausencia al levantarlo. SQLite conserva la última ranura y la sala muestra un Pokémon sin observar |
+| Rechazo por Surf desde el cursor | En los estados 9 y 12 la marca sigue activa con la misma identidad. El Pokémon puede volver a colocarse | El puente observa la ausencia al levantarlo y su reaparición al colocarlo. La sala vuelve a mostrar el nivel 8 en la caja 1, ranura 1 |
+
+El depósito fue el único hecho durable de esa identidad en ambos recorridos. El búfer del cursor puede contener datos residuales después del éxito. Ese hallazgo pasó a ser un criterio de validación para el lector.
+
+Pasaron 166 pruebas Python, ocho suites en cada versión de Lua (5.4.7 y 5.5.1) y siete recorridos con `--check-bridge`. Los dos controles a 2.180 frames fallaron al faltar la resolución del menú. Los casos nuevos tardaron 1,51 s y 1,53 s de pared en loopback. El puente aceptó cinco y seis snapshots respectivamente. El sexto, de 2.553 bytes JSON, registró la vuelta de Torchic a la caja. La medición incluye la copia privada, mGBA, TCP, SQLite y la consulta de sala por HTTP.
+
+### Liberación desde el equipo y cortes de observación
+
+`pc-release-party`, `pc-release-party-gap-before` y `pc-release-party-gap-after` usan el menú de depósito del PC de Oldale para liberar directamente al Torchic de la primera ranura del equipo. La copia privada incluye un segundo Pokémon con el mismo PID y un OT distinto. En los tres recorridos, la tarea nativa entró en el estado 4 y borró la primera ranura 1.084 frames después de llegar al PC. El juego compactó después al segundo Pokémon a la primera ranura y mantuvo el PC intacto.
+
+| Recorrido real | Evidencia del tracker |
+|---|---|
+| Continuo | El receptor observó la transición de ausencia desde la primera ranura. SQLite conservó la última ubicación |
+| Corte de 210 frames que cubre el borrado | El puente registró `frame_gap` al volver. El receptor reinicializó la comparación de inventario con Torchic ya ausente |
+| Corte de 60 frames posterior al borrado | El receptor ya había observado la transición de ausencia. La marca de corte quedó después de esa observación |
+
+La prueba suspende únicamente las lecturas por frame del puente dentro del replay. La ROM y el probe nativo siguen avanzando y la conexión TCP permanece abierta. En los tres casos, otro miembro de la sala vio al Pokémon superviviente en la ranura 1 y un Pokémon sin observar. Los cortes se conservaron en el historial compartido. El tracker sigue representando la ausencia como estado del inventario.
+
+Pasaron 166 pruebas Python, ocho suites en cada versión de Lua y diez recorridos con `--check-bridge`. El control truncado durante el diálogo falló al faltar el éxito nativo. Los tres casos nuevos tardaron 1,28 s, 1,19 s y 1,14 s de pared en loopback en ese orden. Los casos con corte aceptaron uno y dos snapshots adicionales respecto a la ejecución continua. Son resultados de un fixture local, con copias, mGBA, TCP, SQLite y HTTP.
+
+### Lector Lua de liberaciones
+
+`integrations/mgba/games/emerald/release.lua` usa el perfil BPEE rev. 0 verificado por CRC32. El lector observa por frame el comienzo de la tarea nativa y el diálogo, valida el registro seleccionado y conserva una sola identidad con su origen. En el primer frame del estado 3 contrasta el origen y la identidad. Emerald puede borrar la ranura mientras el estado aún es 3. La evidencia se entrega una sola vez al entrar al estado 4, con la ranura borrada o con el indicador del cursor desactivado, según el origen. El búfer residual del cursor queda fuera de la decisión de éxito.
+
+La prueba real detectó cada liberación válida desde la caja, el cursor y el equipo, además de preservar la observación válida cuando el corte comenzó después del éxito. Se mantuvieron sin evidencia el intento cancelado, el rechazo por Surf, los traslados ordinarios y la liberación que ocurrió durante un corte. Las pruebas de memoria simulada cubrieron lectura parcial, salto y retroceso de frames, interrupción explícita, punteros inválidos, cambio de OT con el mismo PID y duplicación de muestras. Pasaron 166 pruebas Python y nueve suites por versión de Lua (5.4.7 y 5.5.1).
+
+La prueba sintética contó una lectura de memoria por frame fuera del PC y cuatro en una muestra del PC con otra tarea. El lector descifra solo el Pokémon seleccionado al observar la entrada al diálogo, sin escanear equipo ni cajas. Queda pendiente la medición aislada de CPU y RAM.
+
+### Transporte local de liberaciones
+
+Con el envío habilitado, el puente transmite `pokemon_released` en la secuencia existente del contexto v3. El receptor valida PID, OT, especie, origen y orden de los frames. La opción permanece desactivada en el arranque habitual para conservar el flujo compatible con receptores anteriores.
+
+La prueba de TCP confirmó una observación para cada liberación desde caja, cursor o equipo, incluida la liberación observada antes de un corte posterior. El receptor no recibió liberaciones para cancelación, rechazo por Surf, traslado, corte que cubre el éxito ni recarga del savestate durante el diálogo. La prueba cargó el estado en el mismo frame y notificó al puente con `nuzlocke_inventory_interrupt()`. El recorrido con la opción desactivada completó la liberación en la ROM y conservó el flujo habitual sin emitir el nuevo mensaje. Quedan pendientes las reconexiones durante un intento y las cargas nativas de interfaz que no cambian el contador de frames y carecen de notificación explícita.
+
+Pasaron 168 pruebas Python, nueve suites en cada versión de Lua (5.4.7 y 5.5.1) y 13 escenarios de Emerald con `--check-bridge`. La liberación desde el equipo añadió un mensaje de 227 bytes JSON con el mismo número de snapshots de inventario. Esa medición corresponde a una sola liberación en loopback y excluye las cabeceras de transporte.
+
+### Historial local de liberaciones
+
+SQLite guarda cada `pokemon_released` en `context_events` usando la clave existente de sesión y secuencia. La identidad se conserva en `pokemon_id` y el payload contiene la especie, el origen y los frames de diálogo y éxito. El historial físico del inventario y las decisiones de reglas se actualizan por sus flujos habituales. `--inspect` muestra hasta las 20 observaciones de liberación más recientes en orden de recepción.
+
+La prueba de retransmisión envió dos veces la misma secuencia y confirmó que queda una sola fila y que se marca el corte por desviación de secuencia. El caso de fallo de escritura cerró la sesión con `database_error` y preservó el checkpoint anterior. En mGBA, repetir la acción tras rebobinar produjo dos observaciones con los mismos frames y un `frame_rewind` entre ellas. Repetirla tras cerrar TCP y reabrir la partida produjo dos sesiones con sus secuencias independientes. Estos registros representan observaciones de cada ejecución.
+
+La migración local a v10 añade un índice parcial para la consulta de liberaciones y ajusta el trigger de sincronización. Las pruebas conservaron las posiciones de sala ya confirmadas y comprobaron que una inscripción nueva tampoco exporta las liberaciones históricas en esta subfase.
+
+Pasaron 171 pruebas Python, nueve suites en cada versión de Lua (5.4.7 y 5.5.1) y 15 escenarios con `--check-bridge`. El rebobinado tardó 1,55 s y la reapertura con dos conexiones, 1,99 s en loopback, incluyendo mGBA, SQLite y HTTP. Los payloads JSON de los casos de referencia ocupan de 75 a 89 bytes por observación, sin contar las columnas, el índice ni las páginas de SQLite.
+
+### Liberaciones compartidas
+
+La migración local a v11 incorpora las liberaciones pendientes al final del historial de las partidas ya vinculadas. Conserva las posiciones confirmadas y las referencias originales a sesión y secuencia. Las partidas inscritas por primera vez incorporan sus liberaciones en el orden histórico habitual. Los hechos nuevos siguen el flujo de sincronización existente. El servicio de salas v5 indexa las liberaciones recibidas y valida su identidad, origen y frames.
+
+La pestaña **Liberaciones** muestra hasta 20 observaciones del jugador seleccionado, con origen, fecha y evidencia. El panel pide ese historial solo mientras la pestaña está activa. La consulta usa el índice parcial de liberaciones, consulta como máximo 21 filas y respeta el cursor de la vista publicada. La evidencia sigue disponible en el historial por lotes de la API.
+
+En `pc-release-party-resume --check-bridge`, Emerald ejecutó una segunda liberación con el servicio HTTP detenido. Al volver, otro miembro vio ambas observaciones. Reenviar el primer lote conservó la misma cantidad de hechos. Una credencial ajena a la sala recibió 404. Una prueba sintética de actualización v10→v11 conservó el prefijo confirmado y añadió el hecho pendiente. Chrome headless mostró el origen y los frames en una sala con datos sintéticos, a 1280 y 390 px.
+
+Pasaron 172 pruebas Python, nueve suites por versión de Lua (5.4.7 y 5.5.1) y 16 escenarios de Emerald con `--check-bridge`. La repetición del escenario de caída tardó 2,64 s de pared en loopback con mGBA, TCP, SQLite, HTTP y una segunda sincronización para verificar las observaciones. Queda pendiente probar la pestaña y las recuperaciones en una partida compartida por LAN.
+
+### Verificación de la entrega del PC
+
+En `test/emerald-pc-box-move`, basada en el merge `74df28e`, volvieron a pasar las 172 pruebas Python, nueve suites por versión de Lua, los 11 replays de `battle-suite`, 16 escenarios con `--check-bridge` y la comprobación del invitado en Chrome a 1280 y 390 px. La revisión comprobó que los archivos privados de prueba quedan fuera de Git.
+
+Tres muestras de 2.400 frames con 420 Pokémon en el PC dieron medianas de CPU de mGBA de 0,83 s en reposo y 0,92 s con cuatro cambios de PS. El RSS mediano fue de 29,05 y 29,53 MiB, respectivamente. Los dos perfiles conservaron 81 escaneos, cero lecturas inválidas y los mismos bytes de inventario de la medición anterior. Este benchmark usa el puente en su configuración predeterminada, con el envío experimental de liberaciones desactivado. La medición aislada con la opción habilitada sigue pendiente.
 
 ## Criterio de cierre del tracker
 
@@ -619,7 +708,7 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 
 1. Los intervalos de memoria inválida y los cortes TCP pueden ocultar hechos críticos. El receptor registra los límites observados, incluido el retroceso del contador por una carga nativa de Qt. Quedan pendientes las cargas nativas cuyo contador coincida con el esperado y la recuperación de eventos perdidos.
 2. Cursor PC/guardería/liberación: ausencia no demuestra liberación. Mantener última ubicación, no confirmar sin evidencia.
-3. La prueba de derrota de 3.3.1 verificó desmayo, curación y reapertura de SQLite. El escenario de Oldale verificó equipo→PC→equipo con la misma identidad. Siguen pendientes el movimiento entre cajas y la auditoría del historial completo.
+3. La prueba de derrota de 3.3.1 verificó desmayo, curación y reapertura de SQLite. Los escenarios de Oldale verificaron equipo→PC→equipo y un movimiento entre cajas con la misma identidad. Sigue pendiente la auditoría del historial completo.
 4. Validación de mapa filtrado en mGBA, partida activa y compatibilidad de ROM/revisión aún pendientes. Fuentes técnicas no sustituyen observación real.
 5. Existe una línea base headless de CPU y RAM de mGBA y de tráfico con el PC lleno. Siguen pendientes los recursos de los procesos Python, la latencia LAN y la escalabilidad multijugador. El cliente sigue bajo el control del jugador.
 
@@ -646,3 +735,11 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 - 2026-12-10: consulta local de inventario y progreso validada en 3.4.2 con una captura real al PC y el escenario de medalla y rebobinado, ambos por TCP y SQLite hasta `--inspect`.
 - 2026-12-10: revisión de reglas validada en 3.4.3 con siete escenarios de Emerald hasta `--review`, incluidos los dos resultados del límite de nivel y las primeras oportunidades de captura indeterminadas.
 - 2026-12-10: cerrada la validación de entrega local con 11 de 11 combates headless y 18 escenarios TCP. La reapertura del segundo ciclo de huida se verificó con tiempos de entrada distintos. La regeneración aislada del fixture de combate permanece inconclusa.
+- 2026-12-12. Verificado el merge de la PR #12 y validado el movimiento entre cajas en Emerald hasta la vista de sala.
+- 2026-12-12. Confirmación y cancelación de liberaciones desde una caja reproducidas en Emerald. Contrastada la ausencia que ve el puente con el resultado de la tarea nativa.
+- 2026-12-12. Verificadas la liberación desde el cursor y la devolución forzosa por Surf. La marca de retención distingue si el búfer del cursor todavía representa un Pokémon activo.
+- 2026-12-12. Validada la liberación directa desde el equipo. Los cortes antes y después del borrado quedaron en SQLite y en la sala, con la identidad del superviviente preservada.
+- 2026-12-12. Lector Lua de liberaciones validado con caja, cursor, equipo, rechazo, cancelación y cortes de observación. Integración con el puente pendiente.
+- 2026-12-12. Transporte optativo de liberaciones verificado por TCP, incluida la recarga de savestate en el mismo frame con notificación explícita. Persistencia pendiente.
+- 2026-12-12. Liberaciones observadas guardadas en SQLite y consultables con `--inspect`. Verificadas la migración v9, la retransmisión, el rebobinado y la reapertura de la partida.
+- 2026-12-12. Liberaciones publicadas en salas. Verificadas la recuperación de una liberación grabada durante una caída del servicio y la vista de invitado en Chrome.

@@ -346,12 +346,13 @@ def format_location(location):
 
 def report_saved_observations(storage):
     checkpoint, inventory, progress = storage.get_saved_observations()
+    releases = storage.get_recent_releases()
+    catalog = get_catalog(storage.game_code) if checkpoint or releases else None
     print(f"Run: {storage.run_id} ({storage.game_code}) | Saved observations")
     if checkpoint is None:
         print("Inventory: no snapshot recorded yet")
     else:
         print(f"Last stored snapshot: #{checkpoint['sequence']} at {checkpoint['observed_at']} (receiver time)")
-        catalog = get_catalog(storage.game_code)
         groups = {"party": [], "box": [], "unknown": []}
         for entry in inventory:
             groups[entry["location"]["type"]].append(entry)
@@ -381,6 +382,15 @@ def report_saved_observations(storage):
         league = "yes" if progress["league_cleared"] else "no"
         print(f"Saved progress at {progress['observed_at']} (receiver time) | "
               f"Badges: {badges.bit_count()}/8 (mask {badges:#04x}) | League cleared: {league}")
+    if releases:
+        print("Recent release observations (up to 20)")
+        for release in releases:
+            source = release["source"]
+            where = "PC cursor" if source["type"] == "cursor" else format_location(source)
+            name = catalog.species_name(release["species"])
+            print(f"  {where} | {name} [{release['pokemon_id']}] | "
+                  f"Frames {release['prompt_frame']} -> {release['frame']} | "
+                  f"Session {release['session_id']} #{release['sequence']} | {release['observed_at']}")
 
 
 def main():
@@ -392,7 +402,7 @@ def main():
     run_action.add_argument("--start", metavar="RUN", help="Create a new run and start the inventory receiver")
     run_action.add_argument("--resume", metavar="RUN", help="Resume a saved run with its stored rules")
     run_action.add_argument("--list-runs", action="store_true", help="List saved runs and last stored observations")
-    run_action.add_argument("--inspect", metavar="RUN", help="Show a saved run's inventory and progress")
+    run_action.add_argument("--inspect", metavar="RUN", help="Show saved inventory, progress and release observations")
     run_action.add_argument("--review", metavar="RUN", help="Show saved rule findings and their evidence")
     parser.add_argument("--database", type=Path, default=DATABASE_PATH, metavar="FILE",
                         help="SQLite file for persistent runs")

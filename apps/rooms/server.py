@@ -150,10 +150,13 @@ class RoomHandler(BaseHTTPRequestHandler):
         if section == "view" and self.command == "PUT":
             return {"received_at": store.publish_view(room_id, player, self._json_body())}
         if section == "view" and self.command == "GET":
-            values = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
-            if not values.keys() <= {"player_id"}:
+            values = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+            if (not values.keys() <= {"player_id", "include_releases"}
+                    or any(len(value) != 1 for value in values.values())
+                    or values.get("include_releases", ["1"]) != ["1"]):
                 raise ValueError("Unexpected query parameters")
-            view = store.get_view(room_id, values.get("player_id", [player])[0])
+            view = store.get_view(room_id, values.get("player_id", [player])[0],
+                                  include_releases="include_releases" in values)
             if view is None:
                 raise RequestError(HTTPStatus.NOT_FOUND, "Player has no shared observations in this room")
             return view

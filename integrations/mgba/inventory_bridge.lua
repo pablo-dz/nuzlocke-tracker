@@ -5,8 +5,9 @@ local party = require("games.emerald.party")
 local emerald = require("games.emerald.inventory")
 local json = require("lib.json")
 
+local port, release_evidence = ...
 local HOST = "127.0.0.1"
-local PORT = ... or 8766
+local PORT = port or 8766
 local SCAN_INTERVAL = 30
 local STATS_INTERVAL = 600
 
@@ -60,7 +61,7 @@ local function send_message(message)
 end
 
 if require("games.emerald.battle").supports(emu) then
-    context = require("context_bridge").new(emu, send_message)
+    context = require("context_bridge").new(emu, send_message, release_evidence == true)
     party_reader = party.new(emu)
     inventory_reader = emerald.new(emu)
 end

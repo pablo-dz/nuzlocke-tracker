@@ -168,6 +168,10 @@ function renderDetails() {
   const node = byId("details");
   for (const button of tabs) button.setAttribute("aria-pressed", String(button.dataset.section === section));
   node.replaceChildren();
+  if (section === "releases") {
+    renderReleases(node, observation.releases);
+    return;
+  }
   if (section === "review") {
     renderReview(node, view.review, view.inventory?.items || []);
     return;
@@ -200,6 +204,36 @@ function renderDetails() {
   if (inventory.unknown_count) {
     node.append(text("p", `Ubicación desconocida · ${inventory.unknown_count}`, "muted timestamp"));
   }
+}
+
+function renderReleases(node, releases) {
+  if (!releases) {
+    node.append(text("p", "Cargando liberaciones…", "muted"));
+    return;
+  }
+  if (!releases.items.length) {
+    node.append(text("p", "Todavía no hay liberaciones compartidas.", "muted"));
+    return;
+  }
+  const list = text("ul", "", "finding-list");
+  for (const fact of releases.items) {
+    const record = fact.payload;
+    const { source } = record;
+    const origin = source.type === "party" ? `Equipo · puesto ${source.slot}`
+      : source.type === "box" ? `Caja ${source.box} · ranura ${source.slot}` : "Cursor del PC";
+    const item = text("li", "");
+    const name = species[record.species] || `Especie ${record.species}`;
+    item.append(text("strong", `${name} · ${origin}`),
+      text("p", formatDate(fact.occurred_at), "muted"));
+    const evidence = text("details", "", "evidence");
+    evidence.append(text("summary", "Ver evidencia"), text("p",
+      `${fact.pokemon_id} · sesión ${fact.session_id} · secuencia ${fact.sequence} · frames ${record.prompt_frame} → ${record.frame}`,
+      "muted"));
+    item.append(evidence);
+    list.append(item);
+  }
+  node.append(list);
+  if (releases.has_more) node.append(text("p", "Se muestran las 20 últimas publicadas.", "muted"));
 }
 
 const groupNames = { permadeath: "Muerte permanente", capture_gaps: "Oportunidades indeterminadas",
@@ -260,10 +294,12 @@ async function refresh() {
   request = controller;
   const timeout = setTimeout(() => controller.abort(), 6000);
   try {
-    const path = `/v1/rooms/${roomId}/view?player_id=${encodeURIComponent(selected.player_id)}`;
+    const releasesQuery = section === "releases" ? "&include_releases=1" : "";
+    const path = `/v1/rooms/${roomId}/view?player_id=${encodeURIComponent(selected.player_id)}${releasesQuery}`;
     const next = await api(path, controller.signal);
     if (request !== controller) return;
     if (!observation || next.received_at !== observation.received_at
+        || Boolean(next.releases) !== Boolean(observation.releases)
         || next.observation.position !== observation.observation.position
         || next.observation.inventory?.sequence !== observation.observation.inventory?.sequence) {
       observation = next;
@@ -337,7 +373,13 @@ byId("entry").addEventListener("submit", async (event) => {
   }
 });
 
-for (const button of tabs) button.addEventListener("click", () => { section = button.dataset.section; renderDetails(); });
+for (const button of tabs) button.addEventListener("click", () => {
+  const next = button.dataset.section;
+  const releasesChanged = next !== section && (next === "releases" || section === "releases");
+  section = next;
+  renderDetails();
+  if (releasesChanged) { cancelRefresh(); void refresh(); }
+});
 byId("leave").addEventListener("click", () => leave());
 byId("refresh").addEventListener("click", () => void updateRoom("room-feedback"));
 for (const option of accessOptions) option.addEventListener("click", () => {

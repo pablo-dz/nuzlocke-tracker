@@ -13,12 +13,14 @@ if __package__:
     )
     from .inventory_events import _index_inventory
     from .room_sync import SCHEMA as ROOM_SYNC_SCHEMA
+    from .room_sync import append_saved_releases
 else:
     from capture_zones import (
         capture_opportunity, is_shiny_encounter, later_capture_decision, opening_opponent, species_families,
     )
     from inventory_events import _index_inventory
     from room_sync import SCHEMA as ROOM_SYNC_SCHEMA
+    from room_sync import append_saved_releases
 
 
 # Events that deserve a permanent historical record.
@@ -114,7 +116,7 @@ def pokemon_identity(pokemon):
     return f"{pokemon['ot_id']:08X}:{pokemon['pid']:08X}"
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 11
 
 # JSON stores only useful attributes; identity, species and location are columns.
 COMMON_FIELDS = (
@@ -383,8 +385,13 @@ class TrackerStorage:
                     FOREIGN KEY (session_id, sequence) REFERENCES capture_decisions(session_id, sequence),
                     FOREIGN KEY (run_id, family_id) REFERENCES capture_family_claims(run_id, family_id)
                 ) WITHOUT ROWID""")
+            if version >= 9:
+                self.db.execute("DROP TRIGGER IF EXISTS sync_context_fact")
+            self.db.execute("""CREATE INDEX IF NOT EXISTS idx_context_releases
+                ON context_events(session_id, sequence) WHERE type='pokemon_released'""")
             for statement in ROOM_SYNC_SCHEMA:
                 self.db.execute(statement)
+            append_saved_releases(self.db)
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def configure_rules(self, *, capture_zones=None, permadeath=False, level_caps=None):
@@ -615,6 +622,20 @@ class TrackerStorage:
         return dict(json.loads(raw), session_id=session, sequence=sequence,
                     observed_at=observed_at, current=bool(current))
 
+    def get_recent_releases(self):
+        """Return the 20 most recent local release observations in receipt order."""
+        if self.schema_version < 3:
+            return []
+        rows = self.db.execute("""
+            SELECT e.session_id,e.sequence,e.pokemon_id,e.occurred_at,e.payload
+            FROM sessions s JOIN context_events e ON e.session_id=s.id
+            WHERE s.run_id=? AND e.type='pokemon_released'
+            ORDER BY s.rowid DESC,e.sequence DESC LIMIT 20
+        """, (self.run_id,))
+        return [dict(json.loads(raw), session_id=session, sequence=sequence,
+                     pokemon_id=identity, observed_at=timestamp)
+                for session, sequence, identity, timestamp, raw in rows]
+
     def start_session(self):
         session_id = str(uuid4())
         with self.db:
@@ -635,6 +656,10 @@ class TrackerStorage:
         return session_id
 
     def _insert_context_event(self, session_id, sequence, kind, data, pokemon_id, timestamp):
+        if kind == "pokemon_released":
+            if pokemon_id is None:
+                raise ValueError("A confirmed release requires a Pokemon identity")
+            data = {key: value for key, value in data.items() if key not in ("pid", "ot_id")}
         self.db.execute("INSERT INTO context_events VALUES (?,?,?,?,?,?)",
                         (session_id, sequence, kind, pokemon_id, timestamp, encode(data)))
 
