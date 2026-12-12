@@ -10,23 +10,19 @@ Necesitas Python 3.11 o superior, mGBA 0.10.5 y tu propia copia de **Pokémon Em
 
 ### 1. Inicia el tracker
 
-Abre una terminal en la carpeta del repositorio. Este bloque crea el archivo que cargarás en mGBA y arranca el seguimiento. Deja la terminal abierta.
+Abre una terminal en la carpeta del repositorio y ejecuta:
 
 ```sh
-mkdir -p .local
-cat > .local/start-tracker.lua <<EOF
-local scripts = [[$PWD/integrations/mgba]]
-package.path = scripts .. "/?.lua;" .. package.path
-dofile(scripts .. "/inventory_bridge.lua")
-EOF
 python3 apps/tracker/main.py --start mi-partida
 ```
 
+Esto crea la partida y prepara automáticamente el script `.local/connect-mgba.lua`. Deja la terminal abierta hasta que indique que está esperando a mGBA.
+
 ### 2. Conecta mGBA
 
-Abre Pokémon Emerald en mGBA. Ve a **Tools → Scripting** y carga `.local/start-tracker.lua`. La primera terminal mostrará la conexión cuando el script empiece a enviar datos.
+Abre Pokémon Emerald en mGBA. Ve a **Tools → Scripting** y carga `.local/connect-mgba.lua` (la terminal muestra su ruta completa). La conexión se anunciará cuando el script empiece a enviar datos. Si usas `--database`, el script se crea junto a esa base.
 
-Si `.local` está oculta en el selector de archivos de macOS, pulsa `⌘ + ⇧ + .` para verla.
+Si `.local` está oculta en el selector de archivos de macOS, pulsa `⌘ + ⇧ + .` para verla. No necesitas crear ni editar el script generado. Si ya tienes un script personalizado, puedes seguir usándolo.
 
 ### 3. Mira lo que registró
 

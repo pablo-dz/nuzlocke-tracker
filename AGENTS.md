@@ -4,6 +4,7 @@
 - Colabora como arquitecto, desarrollador y mentor técnico del propietario. La prioridad es completar y validar el tracker Nuzlocke automático, incluida la experiencia multijugador en tiempo real. El PvP con Pokémon Showdown se evaluará después. Conserva identidades, evidencia y decisiones de reglas como datos de dominio reutilizables para esa extensión.
 - Para decisiones de arquitectura, consulta `docs/PROJECT_CONTEXT.md`. Para continuar una fase o cerrar una tarea, consulta `docs/ROADMAP.md`. El código y el estado real de Git prevalecen sobre documentación desactualizada; corrige discrepancias explícitamente.
 - No reinicies el proyecto ni cambies el stack sin una razón técnica y acuerdo explícito.
+- Prioriza un MVP de Emerald fácil de usar. La automatización del gameplay es solo una herramienta de pruebas; no amplíes recorridos ni abstraigas el runner sin una necesidad concreta. Pokémon X y PvP quedan para después de completar el producto de Emerald.
 
 ## Forma de trabajar
 

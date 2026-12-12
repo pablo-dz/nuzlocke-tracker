@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from apps.tracker.main import INVENTORY_PORT, main
+from apps.tracker.main import INVENTORY_PORT, main, prepare_mgba_script
 from apps.tracker.storage import SCHEMA, TrackerStorage, encode
 from test_game_context import BATTLE_STATE, CAPTURE
 from test_inventory_storage import mon, snapshot
@@ -92,6 +92,42 @@ class LocalRunTests(unittest.TestCase):
         summary, = TrackerStorage.list_runs(self.path)
         self.assertEqual(summary["last_sequence"], 1)
         self.assertIsNotNone(summary["last_snapshot_at"])
+
+    def test_start_and_resume_prepare_mgba_script_without_rewriting_it(self):
+        output, serve = self.invoke_cli("--start", "save")
+        script = self.path.parent / "connect-mgba.lua"
+        self.assertIn(str(script), output)
+        self.assertIn('dofile(scripts .. "/inventory_bridge.lua")', script.read_text())
+        self.assertIn('package.path = scripts .. "/?.lua;" .. package.path', script.read_text())
+        before = script.stat().st_mtime_ns
+        output, serve = self.invoke_cli("--resume", "save")
+        self.assertIn(str(script), output)
+        self.assertEqual(script.stat().st_mtime_ns, before)
+        serve.assert_called_once()
+
+    def test_generated_script_handles_lua_long_string_delimiters(self):
+        self.path.parent.mkdir()
+        root = self.path.parent / 'Pokémon "test" ]] ]=]'
+        with patch("apps.tracker.main.PROJECT_ROOT", root):
+            script = prepare_mgba_script(self.path)
+        self.assertIn(f"local scripts = [==[{root.as_posix()}/integrations/mgba]==]", script.read_text())
+
+    def test_custom_script_is_not_overwritten(self):
+        self.path.parent.mkdir()
+        script = self.path.parent / "connect-mgba.lua"
+        script.write_text("-- Custom loader\n")
+        with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit):
+            self.invoke_cli("--start", "save")
+        self.assertIn("Refusing to overwrite a custom script", errors.getvalue())
+        self.assertEqual(script.read_text(), "-- Custom loader\n")
+        self.assertEqual([run["run_id"] for run in TrackerStorage.list_runs(self.path)], ["save"])
+
+    def test_queries_do_not_prepare_mgba_script(self):
+        with closing(TrackerStorage(self.path, "save", "BPEE", run_mode="start")):
+            pass
+        for args in (("--list-runs",), ("--inspect", "save"), ("--review", "save")):
+            self.invoke_cli(*args)
+        self.assertFalse((self.path.parent / "connect-mgba.lua").exists())
 
     def test_cli_rejects_new_rules_at_resume(self):
         errors = StringIO()

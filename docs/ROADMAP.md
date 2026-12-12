@@ -1,12 +1,22 @@
 # Nuzlocke Tracker — roadmap y continuidad
 
-Última auditoría local del 12 de diciembre de 2026. La PR #12 se fusionó en `develop` como `74df28e`. La ascendencia incluye `2ac92df` (niveles del PC), `09b30b5` (traslados entre equipo y PC) y el cambio previo de rendimiento `3d36aeb`. [PR #12](https://github.com/pablo-dz/nuzlocke-tracker/pull/12)
+Base de esta entrega: archivo Git exportado del commit `9688a3a` (12 de diciembre de 2026). El propietario informó que las PR #13 y #14 ya están fusionadas en `develop`. El ZIP confirma el identificador del commit, pero no incluye el historial para verificar la ascendencia ni el estado del checkout local. La auditoría anterior de la PR #12 queda como evidencia histórica.
 
-La prioridad es completar el tracker automático, primero en local y luego en salas multijugador. El PvP se retomará cuando el tracker esté validado de extremo a extremo.
+## Prioridades del producto
+
+| Etapa | Objetivo | Estado |
+|---|---|---|
+| Núcleo Emerald | Seguimiento automático, reglas y persistencia | Implementado en los escenarios validados |
+| Experiencia de uso | Inicio, configuración y salas fáciles de utilizar | Prioridad actual (fase 5) |
+| Uso real | Jugar partidas y corregir los problemas observados | Pendiente de ampliar (fase 6) |
+| Pokémon X | Evaluar soporte para otro juego después de Emerald | Futuro |
+| PvP | Integración con Showdown tras completar el tracker | Futuro |
+
+La automatización del gameplay solo sirve para reducir trabajo manual en pruebas. No es un objetivo del producto ni se ampliará por rutina. Se conservan los escenarios existentes y los casos de cobertura pendientes, pero los cambios nuevos deben responder a una necesidad concreta del tracker. La validación prolongada por LAN queda aplazada hasta disponer de otro equipo.
 
 ## Próximo paso
 
-Revisar la entrega local de Wally y del recorrido con reanudación en `fix/emerald-wally-inventory`. La rama parte del commit publicado del PC `640a4e4`. La referencia local de `origin/develop` sigue en `74df28e`. Antes de dirigir una PR a `develop`, comprobar que la entrega del PC forma parte de su ascendencia. El recorrido prolongado con dos equipos por LAN queda aplazado. [PR #13](https://github.com/pablo-dz/nuzlocke-tracker/pull/13)
+**5.3 — Inicio simplificado del tracker.** Validado en el equipo del propietario con mGBA y 176 tests Python. Pendiente consolidar la entrega en Git con autorización explícita. Como siguiente subfase, evaluar el flujo de configuración de una partida y vinculación a una sala, priorizando los pasos manuales que realmente dificultan el uso. No introducir una nueva arquitectura ni ampliar el gameplay automatizado.
 
 ## Estado por fases
 
@@ -45,9 +55,12 @@ Revisar la entrega local de Wally y del recorrido con reanudación en `fix/emera
 | 5 | Interfaz del tracker y experiencia multijugador | En curso |
 | 5.1 | Vista web de una sala existente | Validada en Chrome de escritorio y a ancho móvil con la API local |
 | 5.2 | Crear salas y gestionar participantes desde la interfaz | Creación, alta y acceso por enlace validados en Chrome |
+| 5.3 | Inicio simplificado del tracker | Validado con inicio y reanudación en mGBA real, 176 tests Python y 10 suites Lua (memoria simulada). Commit y PR pendientes |
 | 6 | Validación de extremo a extremo del tracker | Oldale → Medalla Piedra y reanudación validados con reglas activas en mGBA headless y una sala local. Recorrido largo por LAN aplazado |
 
 ## Estado verificado del repositorio
+
+- Auditoría local anterior (2026-12-12): PR #12 fusionada en `develop` como `74df28e`, con `2ac92df` (niveles del PC), `09b30b5` (traslados entre equipo y PC) y `3d36aeb` (rendimiento) en su ascendencia. [PR #12](https://github.com/pablo-dz/nuzlocke-tracker/pull/12)
 
 - La PR #9 quedó fusionada en `develop` en `8b58324`, con `7dabd18` en su ascendencia. La fase 3.4 se inició sobre el merge `9fea94a` de la PR #8. La auditoría inicial había encontrado `feature/game-context` en `45a57f6`, sobre `develop` en `265774c`.
 - Al inicio de la auditoría no había cambios en archivos rastreados ni entradas en el stash. `AGENTS.md`, los dos documentos de `docs/`, `game_state_probe.lua` y su test estaban sin rastrear. Los dos archivos del probe coinciden byte a byte con `nuzlocke_game_state_probe.zip`.
@@ -802,3 +815,6 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 - 2026-12-12. Bosque Petalia cruzado con el mismo equipo e historial. Verificadas dos oportunidades independientes y una exención de duplicados vinculada a Ruta 102.
 - 2026-12-12. Recorrido continuo desde Oldale hasta la Medalla Piedra con el equipo original. SQLite y la sala preservaron la captura, la exención de duplicados y la infracción de nivel al cambiar de etapa.
 - 2026-12-12. Reapertura del recorrido tras la Medalla Piedra validada en mGBA, SQLite y una sala temporal. El cursor pasó de 159 a 163 conservando las referencias de la sesión original.
+- 2026-12-12. Subfase 5.3: el archivo Git exportado contiene el commit `9688a3a`. En Linux con Python 3.13.5 pasaron 172 tests antes del cambio (1,832 s) y 176 después (1,856 s); las diez suites Lua existentes pasaron con `texlua` (LuaTeX 1.18.0, memoria simulada). Se simplificó la preparación del script de mGBA sin cambiar lectores, reglas ni protocolos. El script generado también cargó un puente de prueba mediante `texlua` desde otro directorio, con espacios, Unicode y delimitadores Lua en la ruta. Se observaron tres avisos de conexiones SQLite sin cerrar tanto antes como después del cambio; no se abordaron en esta subfase. En el entorno Linux no se ejecutó mGBA ni el replay largo. No se hicieron commits ni se verificó la ascendencia en el repositorio local.
+
+- 2026-12-12. Cierre técnico de 5.3 en macOS: el propietario confirmó `develop` limpio en `9688a3a`, creó `feature/simplify-startup` y aplicó el parche sin errores. Con una base de prueba separada (`.local/startup-smoke.sqlite3`), `--start` y `--resume` generaron el script, mGBA conectó por TCP y cada sesión aceptó dos snapshots con 1 Pokémon en equipo, 4 en PC y 5 identidades conocidas. La reanudación recuperó el snapshot anterior y la configuración guardada (reglas desactivadas en esta prueba), creó otra sesión y volvió a observar progreso sin medallas. El segundo snapshot de cada sesión no generó eventos ni escrituras de eventos redundantes; los cierres registraron `transport_closed`. Los logs verifican los conteos, no una comparación individual de los IDs. `python3 -m unittest discover -s tests -q`: 176 tests, 1,212 s, OK. `git diff --check` sin salida; `git status --short` mostró los seis archivos previstos. No se requiere repetir el replay largo para este cambio. Commit, push y PR pendientes de autorización; README ya actualizado con el flujo simplificado.
