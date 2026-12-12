@@ -6,6 +6,8 @@ Traspaso del chat de desarrollo a Codex/VS Code, 9 de diciembre de 2026. Es una 
 
 Completar un tracker automático que permita jugar Nuzlockes con amigos (inicialmente el propietario, su hermano y su primo), compartir progreso en salas en tiempo real y revisar posibles infracciones a reglas configurables. El tracker observa la partida original y conserva la evidencia. El motor de reglas interpreta esa evidencia y distingue los casos indeterminados, incluidos los cortes de observación.
 
+Emerald es la primera implementación de referencia. Pokémon X se evaluará después de completar el producto de Emerald. El control automatizado del juego es únicamente una ayuda de pruebas, no una funcionalidad ni una prioridad de portabilidad.
+
 El PvP se evaluará después de validar el tracker completo. La intención futura es restringir Pokémon Showdown a los Pokémon autorizados por el tracker. Para mantener esa posibilidad, el modelo conserva identidades, procedencia del inventario y decisiones de reglas con sus referencias de evidencia. La autorización de los combates, los datos adicionales y sus formatos se definirán cuando se retome el PvP. El stack web, el backend definitivo y el proveedor de hosting siguen abiertos.
 
 ## Arquitectura
@@ -173,6 +175,8 @@ python3 apps/tracker/main.py --resume emerald-test
 python3 apps/tracker/main.py --inspect emerald-test
 python3 apps/tracker/main.py --review emerald-test
 ```
+
+`--start` y `--resume` preparan `connect-mgba.lua` junto a la base local (por defecto, `.local/connect-mgba.lua`) y muestran su ruta completa. El script generado carga el puente de inventario existente con sus opciones predeterminadas. No se modifica el script personalizado anterior; las liberaciones experimentales siguen requiriendo un script separado. Las consultas de solo lectura no generan archivos Lua.
 
 Al crear una partida se guardan sus reglas iniciales en la misma transacción que el identificador. Al retomar se usa la política guardada y el último snapshot se presenta como histórico hasta recibir una observación nueva. El resumen se obtiene con los metadatos del checkpoint y conteos de las reglas. `--mode inventory --run emerald-test` conserva el comportamiento anterior de abrir o crear.
 
