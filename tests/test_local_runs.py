@@ -116,7 +116,7 @@ class LocalRunTests(unittest.TestCase):
         serve.assert_not_called()
         self.assertIn("Last stored snapshot: #2 at 2026-12-10T03:00:00+00:00", output)
         self.assertIn("Party (1)\n  party slot 4 | Egg (", output)
-        self.assertIn("PC (1)\n  box 3, slot 5 |", output)
+        self.assertIn("PC (1)\n  box 3, slot 5 | Torchic [00000064:00000004] | Level 8 |", output)
         self.assertIn("Not observed in last snapshot (2)\n  last known party slot 1 |", output)
         self.assertIn("last known box 2, slot 9 |", output)
         self.assertEqual(output.count("Seen: 2026-12-10T01:00:00+00:00"), 2)

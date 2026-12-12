@@ -1,12 +1,12 @@
 # Nuzlocke Tracker — roadmap y continuidad
 
-Última auditoría local: 11 de diciembre de 2026. La [PR #10](https://github.com/pablo-dz/nuzlocke-tracker/pull/10) se fusionó en `develop` como `a0763fd`. Se verificó que incluye `3c7229e` (salas y panel) y `12d136f` (lector de Emerald y pruebas).
+Última auditoría local: 11 de diciembre de 2026. La [PR #10](https://github.com/pablo-dz/nuzlocke-tracker/pull/10) se fusionó en `develop` como `a0763fd`. La [PR #11](https://github.com/pablo-dz/nuzlocke-tracker/pull/11) se fusionó como `7ec0abe`. Se verificó que incluye `3d36aeb` (optimización de lecturas del PC y benchmark).
 
 La prioridad es completar el tracker automático, primero en local y luego en salas multijugador. El PvP se retomará cuando el tracker esté validado de extremo a extremo.
 
 ## Próximo paso
 
-La rama `perf/emerald-pc-scans` consolida la optimización de los escaneos del PC y su benchmark sobre el merge de la PR #10. Quedan la revisión de ese bloque y la comprobación física en la LAN cuando esté disponible el segundo equipo.
+Los niveles del PC y los traslados equipo ↔ PC quedan en commits locales separados en `feature/emerald-pc-levels`. El siguiente paso es preparar ambos para revisión en `develop`.
 
 ## Estado por fases
 
@@ -583,6 +583,22 @@ Se compararon tres ejecuciones de 2.400 frames por escenario desde el merge `a07
 
 La prueba Lua cubre un cambio de ranura, una relocalización, un registro inválido y una identidad duplicada entre equipo y PC. Pasaron las 162 pruebas Python, ocho suites en cada versión de Lua y seis escenarios con el puente: captura al PC, inventario inválido en captura, rebobinado, recuperación de sala, interrupciones y Roxanne.
 
+### Nivel de los Pokémon guardados en el PC
+
+`--inspect` y el panel de salas calculan el nivel del PC a partir de la experiencia guardada y de la curva de la especie en Emerald. La experiencia se conserva como dato original. Los huevos y los registros sin experiencia válida muestran el nivel como desconocido. Los niveles observados en el equipo siguen siendo la referencia para el motor de reglas.
+
+`python3 scripts/build_emerald_catalog.py RUTA_A_POKEEMERALD --verify-rom roms/emerald.gba` contrastó las curvas de las 386 especies y los 600 umbrales de nivel con BPEE rev. 0. La regeneración del catálogo solo agregó esos datos. Una vista de sala anterior con el mismo cursor y snapshot admite completar niveles de PC que faltaban. Conserva la fecha de recepción y los niveles ya conocidos aunque un cliente anterior vuelva a enviar su vista.
+
+En `wild-capture-to-pc --check-bridge`, el Wurmple salvaje de nivel 3 llegó al PC y el mismo nivel apareció en `--inspect` y en la vista consultada por un invitado. Chrome automatizado mostró «Nv. 3» en la fila del Wurmple. Pasaron las 165 pruebas Python, ocho suites Lua por versión y las regresiones de reapertura, cruce del límite de nivel y Roxanne. Se reutilizó el campo `level` del panel, que ya admite niveles desconocidos.
+
+### Traslados entre el equipo y el PC
+
+`python3 scripts/run_mgba_experiment.py pc-transfer --check-bridge` abre el PC del Centro Pokémon de Oldale y ejecuta un depósito y un retiro mediante los menús nativos. La copia de prueba incluye un segundo Pokémon para que Emerald permita guardar al primero. El Torchic original pasa del puesto 1 a la caja 1, ranura 1, y regresa al puesto 2. El juego conserva su PID, OT, especie y experiencia. El nivel derivado coincide con el nivel 8 observado al regresar.
+
+Antes del ajuste, el puente marcó el inventario inválido durante el depósito y perdió ese evento. Emerald recalcula el contador del equipo al cerrar el PC. En esa pantalla, el lector del perfil verificado usa las marcas de las seis ranuras y conserva los controles de integridad. Ahora SQLite y la sala guardan los dos traslados del mismo Pokémon. La prueba comprueba que no aparezcan capturas ni lecturas inválidas en el recorrido.
+
+Pasaron las 165 pruebas Python, ocho suites por versión de Lua, y las regresiones de captura al PC, inventario inválido, recuperación de sala e interrupciones. El benchmark corto con 420 Pokémon en el PC conservó sus conteos de escaneos y snapshots. El recorrido cubre los menús de depósito y retiro. Queda pendiente probar el movimiento entre cajas y revisar la evidencia de liberaciones.
+
 ## Criterio de cierre del tracker
 
 El tracker debe permitir que los jugadores completen una partida compatible con seguimiento automático del inventario, las capturas y el progreso. Deben poder configurar las reglas, consultar las infracciones y los casos indeterminados, y retomar la sesión tras un corte. En salas, el progreso de cada jugador debe mantenerse separado y sincronizarse en vivo. Estas capacidades se validarán de extremo a extremo en una partida real.
@@ -603,10 +619,9 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 
 1. Los intervalos de memoria inválida y los cortes TCP pueden ocultar hechos críticos. El receptor registra los límites observados, incluido el retroceso del contador por una carga nativa de Qt. Quedan pendientes las cargas nativas cuyo contador coincida con el esperado y la recuperación de eventos perdidos.
 2. Cursor PC/guardería/liberación: ausencia no demuestra liberación. Mantener última ubicación, no confirmar sin evidencia.
-3. La prueba de derrota de 3.3.1 verificó desmayo, curación y reapertura de SQLite. Siguen pendientes una prueba real del ciclo de traslados de inventario y la auditoría del historial completo.
+3. La prueba de derrota de 3.3.1 verificó desmayo, curación y reapertura de SQLite. El escenario de Oldale verificó equipo→PC→equipo con la misma identidad. Siguen pendientes el movimiento entre cajas y la auditoría del historial completo.
 4. Validación de mapa filtrado en mGBA, partida activa y compatibilidad de ROM/revisión aún pendientes. Fuentes técnicas no sustituyen observación real.
-5. Obtener el nivel de los Pokémon del PC a partir de su experiencia y curva de crecimiento para completar la vista de inventario.
-6. Existe una línea base headless de CPU y RAM de mGBA y de tráfico con el PC lleno. Siguen pendientes los recursos de los procesos Python, la latencia LAN y la escalabilidad multijugador. El cliente sigue bajo el control del jugador.
+5. Existe una línea base headless de CPU y RAM de mGBA y de tráfico con el PC lleno. Siguen pendientes los recursos de los procesos Python, la latencia LAN y la escalabilidad multijugador. El cliente sigue bajo el control del jugador.
 
 ## Registro de avances (mantener actualizado)
 

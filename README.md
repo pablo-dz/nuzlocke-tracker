@@ -1,6 +1,6 @@
 # Nuzlocke Tracker
 
-Juega **Pokémon Emerald** en mGBA y deja que el tracker registre tu equipo, el PC, tus capturas y tus medallas. Puedes cerrar el juego, volver más tarde y retomar el seguimiento de la misma partida.
+Juega **Pokémon Emerald** en mGBA y deja que el tracker registre tu equipo, el PC, tus capturas y tus medallas. También guarda los traslados observados entre el equipo y el PC. Puedes cerrar el juego, volver más tarde y retomar el seguimiento de la misma partida.
 
 **Disponible hoy**. Seguimiento local desde la terminal y una vista web para crear y consultar salas. Dos equipos en la misma red privada compartieron sus partidas por HTTPS y recuperaron eventos guardados durante un corte del servicio.
 
@@ -30,7 +30,7 @@ Si `.local` está oculta en el selector de archivos de macOS, pulsa `⌘ + ⇧ +
 
 ### 3. Mira lo que registró
 
-Desde otra terminal en la carpeta del repositorio, consulta el último equipo, PC y progreso guardados.
+Desde otra terminal en la carpeta del repositorio, consulta el último equipo, PC y progreso guardados. El nivel de los Pokémon del PC también aparece cuando se puede calcular con su experiencia guardada.
 
 ```sh
 python3 apps/tracker/main.py --inspect mi-partida

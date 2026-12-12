@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from apps.tracker.main import HOST, handle_inventory_connection
 from apps.tracker.capture_zones import parse_capture_zones
+from apps.tracker.catalog import get_catalog
 from apps.tracker.room_client import RoomClient, background_sync
 from apps.tracker.room_sync import enroll_run, read_batch
 from apps.tracker.room_view import read_room_view
@@ -43,6 +44,7 @@ EXPECTED = {
     "wild-duplicate-rewind": ("confirmed", "party"),
     "battle-interruptions": None,
     "badge-progress": None,
+    "pc-transfer": None,
     "badge-progression": None,
     "roxanne-gym": ("not_capture", None),
     "level-cap-crossing": ("not_capture", None),
@@ -135,6 +137,10 @@ def verify(database, scenario):
         expected = EXPECTED[scenario]
         if scenario == "badge-progress":
             check_badge_progress(storage, events, losses, encounters)
+        elif scenario == "pc-transfer":
+            assert not encounters
+            assert all(kind != "inventory_invalid" for kind, _, _ in events), events
+            identity = check_pc_transfers(storage)
         elif expected is None:
             assert not encounters
             assert {"reset", "savestate_loaded", "frame_gap", "frame_rewind",
@@ -184,9 +190,13 @@ def verify(database, scenario):
             print("Capture opportunity verified:", opportunity["status"], flush=True)
     if scenario == "wild-capture-to-pc":
         box = result["location"]
-        check_cli(database, "--inspect", f"box {box['box']}, slot {box['slot']} | ", f"[{identity}]")
+        opponent, = result["battle"]["encounter"]["opponents"]
+        check_cli(database, "--inspect", f"box {box['box']}, slot {box['slot']} | ",
+                  f"[{identity}] | Level {opponent['level']}")
     if scenario == "badge-progress":
         check_cli(database, "--inspect", "Saved progress at ", "Badges: 0/8 (mask 0x00) | League cleared: no")
+    if scenario == "pc-transfer":
+        check_cli(database, "--inspect", "party slot 2 | Torchic ", f"[{identity}] | Level 8")
     review = {
         "level-cap-crossing": ("VIOLATION | Level cap", "Level 8 -> 9 crossed cap 8 | event #"),
         "level-cap-review": ("REVIEW | Level cap", "Observed at level 8 above cap 7"),
@@ -198,12 +208,12 @@ def verify(database, scenario):
     }
     if scenario in review:
         check_cli(database, "--review", *review[scenario])
-    if scenario in SHARED_RULES or scenario == "roxanne-gym":
-        verify_shared_rule(database, scenario)
+    if scenario in SHARED_RULES or scenario in {"roxanne-gym", "wild-capture-to-pc", "pc-transfer"}:
+        verify_shared_view(database, scenario)
     print(f"TCP + SQLite verified for {scenario} ({len(events)} durable context events)", flush=True)
 
 
-def verify_shared_rule(database, scenario):
+def verify_shared_view(database, scenario):
     room_id, player_id, observer_id = (str(uuid4()) for _ in range(3))
     room_db = database.with_name("rules-room.sqlite3")
     path = f"/v1/rooms/{room_id}"
@@ -229,6 +239,22 @@ def verify_shared_rule(database, scenario):
     if scenario == "roxanne-gym":
         check_roxanne_progression(view, facts)
         return
+    if scenario == "pc-transfer":
+        from_pc = [fact for fact in facts if fact["kind"] == "POKEMON_LOCATION_CHANGED"
+                   and fact["payload"]["data"]["before"]["type"] == "box"]
+        withdrawal, = from_pc
+        withdrawn, = (item for item in view["inventory"]["items"] if item["pokemon_id"] == withdrawal["pokemon_id"])
+        assert (withdrawn["location"], withdrawn["slot"], withdrawn["level"]) == ("party", 2, 8), withdrawn
+        print("Room member verified both transfer facts and the returning Pokémon's level", flush=True)
+        return
+    if scenario == "wild-capture-to-pc":
+        capture, = (fact for fact in facts if fact["kind"] == "encounter_result")
+        opponent, = capture["payload"]["battle"]["encounter"]["opponents"]
+        boxed, = (item for item in view["inventory"]["items"] if item["pokemon_id"] == capture["pokemon_id"])
+        assert (boxed["location"], boxed["species"], boxed["level"]) == (
+            "box", opponent["species"], opponent["level"]), (boxed, opponent)
+        print(f"Room member verified the captured Pokémon's PC level ({boxed['level']})", flush=True)
+        return
     category, sequence_field, kind = SHARED_RULES[scenario]
     decision, = view["review"][category]["items"]
     evidence = [fact for fact in facts if fact["kind"] == kind
@@ -239,6 +265,23 @@ def verify_shared_rule(database, scenario):
     if scenario == "rules-progression":
         check_rule_progression(view, facts)
     print(f"Room member verified {category} evidence in the synchronized journal", flush=True)
+
+
+def check_pc_transfers(storage):
+    changes = [(identity, json.loads(raw)["data"]) for identity, raw in storage.db.execute(
+        "SELECT pokemon_id,payload FROM events WHERE type='POKEMON_LOCATION_CHANGED' ORDER BY id")]
+    first_slot = {"type": "party", "slot": 1}
+    box = {"type": "box", "box": 1, "slot": 1}
+    final_slot = {"type": "party", "slot": 2}
+    assert len(changes) == 2, f"Expected two durable PC transfers, got {changes}"
+    (identity, deposit), (withdrawn, withdrawal) = changes
+    assert identity == withdrawn and deposit == {"before": first_slot, "after": box}, changes
+    assert withdrawal == {"before": box, "after": final_slot}, changes
+    current, = (entry for entry in storage.get_inventory() if entry["pokemon_id"] == identity)
+    assert current["location"] == final_slot and current["pokemon"]["level"] == 8, current
+    pokemon = current["pokemon"]
+    assert get_catalog(storage.game_code).boxed_level(pokemon["species"], pokemon["experience"]) == pokemon["level"]
+    return identity
 
 
 def check_rule_progression(view, facts):

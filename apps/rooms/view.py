@@ -90,3 +90,22 @@ def view_record(view):
     if len(body) > 256 * 1024:
         raise ValueError("Room view exceeds the size limit")
     return position, sequence, body
+
+
+def merge_box_levels(previous_body, incoming_body):
+    """Allow only missing PC levels to be filled at an existing observation revision."""
+    previous, incoming = json.loads(previous_body), json.loads(incoming_body)
+    before = (previous["inventory"] or {}).get("items", ())
+    after = (incoming["inventory"] or {}).get("items", ())
+    if len(before) != len(after):
+        raise ViewConflict("View does not advance the observation revision")
+    for old, new in zip(before, after):
+        if old["location"] == new["location"] == "box" and not old["is_egg"] and not new["is_egg"]:
+            known, proposed = old["level"], new["level"]
+            if known is None:
+                old["level"] = proposed
+            elif proposed is None:
+                new["level"] = known
+    if previous != incoming:
+        raise ViewConflict("View does not advance the observation revision")
+    return json.dumps(incoming, sort_keys=True, separators=(",", ":"), allow_nan=False)

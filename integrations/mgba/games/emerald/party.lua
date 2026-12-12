@@ -8,6 +8,11 @@ local PARTY_ADDRESS = 0x020244EC
 local PARTY_COUNT_ADDRESS = 0x020244E9
 local POKEMON_SIZE = 100
 local MAX_PARTY_SIZE = 6
+local CALLBACK2 = 0x030022C4
+local STORAGE_SCREEN = 0x080C7D55
+local FLAGS_OFFSET = 0x13
+local HAS_SPECIES = 0x02
+local BAD_EGG = 0x01
 
 
 -- Read an individual party Pokemon
@@ -62,9 +67,10 @@ end
 -- Read and validate the entire party
 
 local function read_party(core, previous)
-    local count = core:read8(
-        PARTY_COUNT_ADDRESS
-    )
+    -- The storage screen updates its slots before refreshing the party count on exit.
+    -- Use this callback only with the stateful reader of the verified ROM.
+    local in_storage = previous ~= nil and core:read32(CALLBACK2) == STORAGE_SCREEN
+    local count = in_storage and MAX_PARTY_SIZE or core:read8(PARTY_COUNT_ADDRESS)
 
     if count > MAX_PARTY_SIZE then
         return nil, "Invalid party size"
@@ -73,18 +79,25 @@ local function read_party(core, previous)
     local party = {}
 
     for slot = 0, count - 1 do
-        local prior
-        if previous then
-            prior = previous[slot] or {}
-            previous[slot] = prior
+        local flags = in_storage and core:read8(PARTY_ADDRESS + slot * POKEMON_SIZE + FLAGS_OFFSET) or HAS_SPECIES
+        if (flags & BAD_EGG) ~= 0 then
+            return nil, string.format("Bad Egg in party slot %d", slot + 1)
         end
-        local p, err = read_pokemon(slot, core, prior)
-        err = err or validate_pokemon(p)
-        if err then
-            return nil, string.format("Invalid party slot %d: %s", slot + 1, err)
+        if (flags & HAS_SPECIES) ~= 0 then
+            local prior
+            if previous then
+                prior = previous[slot] or {}
+                previous[slot] = prior
+            end
+            local p, err = read_pokemon(slot, core, prior)
+            err = err or validate_pokemon(p)
+            if err then
+                return nil, string.format("Invalid party slot %d: %s", slot + 1, err)
+            end
+            table.insert(party, p)
+        elseif previous then
+            previous[slot] = nil
         end
-
-        table.insert(party, p)
     end
 
     if previous then

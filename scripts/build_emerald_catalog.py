@@ -1,8 +1,10 @@
 """Generate a game-specific catalog from pokeemerald."""
 
 import argparse
+import hashlib
 import json
 import re
+import struct
 import subprocess
 from pathlib import Path
 
@@ -14,6 +16,7 @@ OUTPUT = ROOT / "data/games/emerald/catalog.json"
 SOURCE_URL = "https://github.com/pret/pokeemerald"
 
 ROM_SHA1 = "f3ae088181bf583e55daf962a92bb46f4f1d07b7"
+GROWTH_ORDER = ("medium_fast", "erratic", "fluctuating", "medium_slow", "fast", "slow")
 
 
 NAME_OVERRIDES = {
@@ -120,7 +123,7 @@ def read_items(path):
     return result
 
 
-def read_species_abilities(
+def read_species_traits(
     path, species_ids, ability_ids
 ):
 
@@ -130,11 +133,15 @@ def read_species_abilities(
 
     sections = re.split(pattern, source)
 
-    result = {}
+    abilities = {}
+    growth_rates = {}
 
     for i in range(1, len(sections), 2):
 
         species = sections[i]
+        if species not in species_ids or species in {"SPECIES_NONE", "SPECIES_EGG"}:
+            continue
+        identifier = str(species_ids[species])
         body = sections[i + 1]
 
         match = re.search(
@@ -144,14 +151,67 @@ def read_species_abilities(
             body
         )
 
-        if match and species in species_ids:
+        if match:
 
-            result[str(species_ids[species])] = [
+            abilities[identifier] = [
                 ability_ids[match.group(1)],
                 ability_ids[match.group(2)]
             ]
 
-    return result
+        growth = re.search(r"\.growthRate\s*=\s*GROWTH_([A-Z_]+)\s*,", body)
+        if growth is None:
+            raise ValueError(f"Missing growth rate for {species}")
+        growth_rates[identifier] = growth.group(1).lower()
+
+    return abilities, growth_rates
+
+
+def erratic_experience(level):
+    cube = level**3
+    if level <= 50:
+        return (100 - level) * cube // 50
+    if level <= 68:
+        return (150 - level) * cube // 100
+    if level <= 98:
+        return ((1911 - 10 * level) // 3) * cube // 500
+    return (160 - level) * cube // 100
+
+
+def fluctuating_experience(level):
+    cube = level**3
+    if level <= 15:
+        return ((level + 1) // 3 + 24) * cube // 50
+    if level <= 36:
+        return (level + 14) * cube // 50
+    return (level // 2 + 32) * cube // 50
+
+
+def experience_thresholds():
+    # Match experience_tables.h, including intermediate integer division.
+    formulas = {
+        "medium_fast": lambda n: n**3,
+        "erratic": erratic_experience,
+        "fluctuating": fluctuating_experience,
+        "medium_slow": lambda n: 6 * n**3 // 5 - 15 * n**2 + 100 * n - 140,
+        "fast": lambda n: 4 * n**3 // 5,
+        "slow": lambda n: 5 * n**3 // 4,
+    }
+    return {curve: [1, *(formula(level) for level in range(2, 101))]
+            for curve, formula in formulas.items()}
+
+
+def verify_growth_rom(catalog, path):
+    rom = path.read_bytes()
+    if hashlib.sha1(rom).hexdigest() != ROM_SHA1:
+        raise ValueError("Expected English Emerald BPEE revision 0")
+    # gExperienceTables and the growthRate field of gSpeciesInfo in the reference ROM.
+    experience = [value for curve in GROWTH_ORDER for value in [0, *catalog["experience_thresholds"][curve]]]
+    table = struct.pack(f"<{len(experience)}I", *experience)
+    if rom[0x31F72C:0x31F72C + len(table)] != table:
+        raise ValueError("Experience thresholds do not match the reference ROM")
+    for species, curve in catalog["species_growth_rates"].items():
+        if rom[0x3203CC + int(species) * 28 + 0x13] != GROWTH_ORDER.index(curve):
+            raise ValueError(f"Growth rate does not match the reference ROM for species {species}")
 
 
 def read_locations(path):
@@ -247,11 +307,12 @@ def build_catalog(source):
         if not symbol.startswith("SPECIES_OLD_UNOWN_")
     }
 
-    species_abilities = read_species_abilities(
+    species_abilities, growth_rates = read_species_traits(
         source / "src/data/pokemon/species_info.h",
         species,
         abilities
     )
+    thresholds = experience_thresholds()
 
     locations = read_locations(
         source
@@ -279,6 +340,8 @@ def build_catalog(source):
         "items": build_names(items, "ITEM_"),
         "species_abilities": species_abilities,
         "species_families": read_species_families(source / "src/data/pokemon/evolution.h", species),
+        "species_growth_rates": growth_rates,
+        "experience_thresholds": thresholds,
         "locations": locations
     }
 
@@ -294,6 +357,11 @@ def build_catalog(source):
 
     if len(species_abilities) != 386:
         raise ValueError("Incomplete species abilities")
+
+    playable_species = {str(identifier) for symbol, identifier in species.items()
+                        if symbol not in {"SPECIES_NONE", "SPECIES_EGG"}}
+    if set(growth_rates) != playable_species or set(growth_rates.values()) != set(thresholds):
+        raise ValueError("Incomplete growth curves")
 
     expected = [
         (catalog["species"]["280"], "Torchic"),
@@ -323,10 +391,14 @@ def main():
         type=Path,
         help="Path to the pokeemerald repository"
     )
+    parser.add_argument("--verify-rom", type=Path, help="Check growth data against a private copy of BPEE rev. 0")
 
     args = parser.parse_args()
 
     catalog = build_catalog(args.source)
+    if args.verify_rom:
+        verify_growth_rom(catalog, args.verify_rom)
+        print("[OK] All growth rates and experience thresholds matched the reference ROM")
 
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
 
