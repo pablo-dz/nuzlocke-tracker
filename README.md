@@ -56,6 +56,16 @@ Abre [el panel de salas](http://127.0.0.1:8770/dashboard). Con tu token puedes c
 
 ![Panel de la sala Ruta 101 con dos jugadores, tres medallas y el equipo de May en una partida de ejemplo.](docs/images/sala-dashboard.png)
 
+### Conecta tu partida a la sala
+
+Dentro de una sala de confianza, copia el enlace de **Compartir sala**. Inicia una partida con ese enlace completo entre comillas:
+
+```sh
+python3 apps/tracker/main.py --start mi-partida --room-link 'PEGA_AQUI_EL_ENLACE'
+```
+
+El tracker pedirá tu token de jugador en la terminal sin mostrarlo al escribir. No hace falta separar el UUID de la sala ni preparar una variable de entorno. Carga el script de mGBA como antes. Si la partida ya existe, usa `--resume mi-partida` en lugar de `--start mi-partida`. Para HTTPS con una CA privada, conserva `--room-ca RUTA_AL_CERTIFICADO`. Los tokens y el alta de participantes siguen bajo el control del operador de la sala.
+
 Si el panel no carga, comprueba [el estado de la API](http://127.0.0.1:8770/health). El servicio activo responde con `"status":"ok"`.
 
 **Validado hasta ahora.** Dos equipos compartieron capturas y recuperaron los eventos guardados durante un corte de red. En una partida real, la primera medalla apareció en la sala y el tracker la volvió a leer al reabrir el juego. Queda validar más etapas y reglas durante una partida compartida. [Avance del proyecto](docs/ROADMAP.md)

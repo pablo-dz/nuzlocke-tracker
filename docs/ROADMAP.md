@@ -1,6 +1,6 @@
 # Nuzlocke Tracker — roadmap y continuidad
 
-Base de esta entrega: archivo Git exportado del commit `9688a3a` (12 de diciembre de 2026). El propietario informó que las PR #13 y #14 ya están fusionadas en `develop`. El ZIP confirma el identificador del commit, pero no incluye el historial para verificar la ascendencia ni el estado del checkout local. La auditoría anterior de la PR #12 queda como evidencia histórica.
+Último estado verificado en la terminal del propietario (12 de diciembre de 2026): `develop` y `origin/develop` en `b185f76`, PR #15 fusionada con el commit `3637eef` y las PR #13 y #14 en su ascendencia. La copia de trabajo de esta entrega se reconstruyó con el ZIP de `9688a3a` y los dos parches de 5.3; no incluye el historial real del repositorio. La auditoría anterior de la PR #12 queda como evidencia histórica.
 
 ## Prioridades del producto
 
@@ -16,7 +16,7 @@ La automatización del gameplay solo sirve para reducir trabajo manual en prueba
 
 ## Próximo paso
 
-**5.3 — Inicio simplificado del tracker.** Validado en el equipo del propietario con mGBA y 176 tests Python. Pendiente consolidar la entrega en Git con autorización explícita. Como siguiente subfase, evaluar el flujo de configuración de una partida y vinculación a una sala, priorizando los pasos manuales que realmente dificultan el uso. No introducir una nueva arquitectura ni ampliar el gameplay automatizado.
+**5.4 — Conexión simplificada a salas.** Flujo principal validado por el propietario en macOS con una sala local y mGBA; 182 tests Python aprobados. Pendiente consolidar los cambios con autorización. Como siguiente entrega, priorizar la simplificación de la gestión de credenciales y evaluar por separado la configuración de reglas. No ampliar la automatización del gameplay.
 
 ## Estado por fases
 
@@ -55,7 +55,8 @@ La automatización del gameplay solo sirve para reducir trabajo manual en prueba
 | 5 | Interfaz del tracker y experiencia multijugador | En curso |
 | 5.1 | Vista web de una sala existente | Validada en Chrome de escritorio y a ancho móvil con la API local |
 | 5.2 | Crear salas y gestionar participantes desde la interfaz | Creación, alta y acceso por enlace validados en Chrome |
-| 5.3 | Inicio simplificado del tracker | Validado con inicio y reanudación en mGBA real, 176 tests Python y 10 suites Lua (memoria simulada). Commit y PR pendientes |
+| 5.3 | Inicio simplificado del tracker | Validado con inicio y reanudación en mGBA real, 176 tests Python y 10 suites Lua (memoria simulada). PR #15 fusionada (`b185f76`) |
+| 5.4 | Conexión a salas mediante enlace de invitación | Flujo principal validado en macOS y sala local según el propietario; 182 tests Python aprobados. Commit y PR pendientes |
 | 6 | Validación de extremo a extremo del tracker | Oldale → Medalla Piedra y reanudación validados con reglas activas en mGBA headless y una sala local. Recorrido largo por LAN aplazado |
 
 ## Estado verificado del repositorio
@@ -818,3 +819,9 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 - 2026-12-12. Subfase 5.3: el archivo Git exportado contiene el commit `9688a3a`. En Linux con Python 3.13.5 pasaron 172 tests antes del cambio (1,832 s) y 176 después (1,856 s); las diez suites Lua existentes pasaron con `texlua` (LuaTeX 1.18.0, memoria simulada). Se simplificó la preparación del script de mGBA sin cambiar lectores, reglas ni protocolos. El script generado también cargó un puente de prueba mediante `texlua` desde otro directorio, con espacios, Unicode y delimitadores Lua en la ruta. Se observaron tres avisos de conexiones SQLite sin cerrar tanto antes como después del cambio; no se abordaron en esta subfase. En el entorno Linux no se ejecutó mGBA ni el replay largo. No se hicieron commits ni se verificó la ascendencia en el repositorio local.
 
 - 2026-12-12. Cierre técnico de 5.3 en macOS: el propietario confirmó `develop` limpio en `9688a3a`, creó `feature/simplify-startup` y aplicó el parche sin errores. Con una base de prueba separada (`.local/startup-smoke.sqlite3`), `--start` y `--resume` generaron el script, mGBA conectó por TCP y cada sesión aceptó dos snapshots con 1 Pokémon en equipo, 4 en PC y 5 identidades conocidas. La reanudación recuperó el snapshot anterior y la configuración guardada (reglas desactivadas en esta prueba), creó otra sesión y volvió a observar progreso sin medallas. El segundo snapshot de cada sesión no generó eventos ni escrituras de eventos redundantes; los cierres registraron `transport_closed`. Los logs verifican los conteos, no una comparación individual de los IDs. `python3 -m unittest discover -s tests -q`: 176 tests, 1,212 s, OK. `git diff --check` sin salida; `git status --short` mostró los seis archivos previstos. No se requiere repetir el replay largo para este cambio. Commit, push y PR pendientes de autorización; README ya actualizado con el flujo simplificado.
+
+- 2026-12-12. PR #15 fusionada en `develop` como `b185f76`; el log del propietario confirma `3637eef`, `9688a3a` y `11e22d9` en el historial, con el árbol local limpio.
+
+- 2026-12-12. Subfase 5.4: se reconstruyó la base de trabajo aplicando los dos parches de 5.3 al ZIP de `9688a3a`; coincidió con la copia previa y pasaron 176 tests Python (1,647 s). `--room-link` acepta el enlace del panel y, cuando falta la variable de entorno en una terminal interactiva, solicita el token sin eco. Se conserva el flujo anterior, la verificación TLS y los protocolos. Pasaron 182 tests Python (1,940 s), incluidos seis nuevos tests de enlaces, entrada de token, reanudación y errores. Los tests nuevos simulan el receptor, el worker y la entrada oculta; la conexión real con la nueva opción queda pendiente. Persisten tres advertencias SQLite preexistentes. No se tocaron los lectores Lua ni se ejecutó el replay largo.
+
+- 2026-12-12. Cierre técnico de 5.4: el propietario aplicó el parche en `feature/simplify-room-connection` sobre `develop` en `b185f76`. `python3 -m unittest discover -s tests -q`: 182 tests, 1,262 s, OK; `git diff --check` sin salida. La CLI rechazó un enlace que contenía barras invertidas literales; se corrigió la entrada. El propietario informó que completó con éxito la prueba de conexión mediante el enlace de una sala local en el puerto 8771, mGBA y el navegador. La pérdida del token requirió recuperación de la credencial y volver a autenticarse en el navegador; simplificar esta gestión queda pendiente. La comprobación de uso real se basa en su confirmación, sin logs finales del worker ni verificación independiente de los datos publicados. No se realizó una prueba real separada de reanudación con `--room-link` ni de HTTPS con esta nueva opción; la cobertura automatizada y la validación previa del transporte se conservan. No se requiere replay largo. README ya documenta el nuevo flujo. Commit, push y PR pendientes de autorización.
