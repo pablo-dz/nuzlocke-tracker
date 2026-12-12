@@ -12,10 +12,12 @@ local STATS_INTERVAL = 600
 
 local context
 local party_reader = party
+local inventory_reader = emerald
 local sequence = 0
 local frames_since_scan = SCAN_INTERVAL
 local previous_party = nil
 local previous_snapshot = nil
+local previous_inventory = nil
 local previous_error = nil
 local connected = false
 
@@ -60,17 +62,23 @@ end
 if require("games.emerald.battle").supports(emu) then
     context = require("context_bridge").new(emu, send_message)
     party_reader = party.new(emu)
+    inventory_reader = emerald.new(emu)
 end
 
 local function forget_inventory()
-    previous_party, previous_snapshot = nil, nil
+    previous_party, previous_snapshot, previous_inventory = nil, nil, nil
     frames_since_scan = SCAN_INTERVAL
+end
+
+local function reset_readers()
+    party_reader.reset()
+    inventory_reader.reset()
 end
 
 local function report_invalid(err)
     if context and previous_error == nil then
         context.inventory_invalid()
-        party_reader.reset()
+        reset_readers()
         forget_inventory()
     end
     invalid_reads = invalid_reads + 1
@@ -85,7 +93,7 @@ local function scan_inventory(party, party_json)
     frames_since_scan = 0
     scans = scans + 1
 
-    local inventory, read_error = emerald.read_with_party(party)
+    local inventory, read_error = inventory_reader.read_with_party(party, party_json)
     if not inventory then
         report_invalid(read_error)
         return false
@@ -97,8 +105,11 @@ local function scan_inventory(party, party_json)
     end
 
     previous_party = party_json
+    if inventory == previous_inventory then return inventory end
+
     local snapshot = json.encode(inventory)
     if snapshot == previous_snapshot then
+        previous_inventory = inventory
         return inventory
     end
 
@@ -114,6 +125,7 @@ local function scan_inventory(party, party_json)
     if send_message(message) then
         sequence = sequence + 1
         previous_snapshot = snapshot
+        previous_inventory = inventory
         sent_messages = sent_messages + 1
         console:log(string.format(
             "[INVENTORY BRIDGE] Snapshot #%d | Party: %d | PC: %d | Total: %d",
@@ -125,7 +137,7 @@ local function scan_inventory(party, party_json)
 end
 
 local function sample_inventory(gap, progress_baseline)
-    if gap then party_reader.reset() end
+    if gap then reset_readers() end
     if gap or progress_baseline then forget_inventory() end
     local party, party_error = party_reader.read_party()
     if not party then
@@ -170,7 +182,7 @@ if context then
     nuzlocke_inventory_interrupt = function(reason)
         if connected then
             context.interrupt(reason or "savestate_loaded")
-            party_reader.reset()
+            reset_readers()
             forget_inventory()
         end
     end

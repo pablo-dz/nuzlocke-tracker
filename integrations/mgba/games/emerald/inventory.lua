@@ -60,19 +60,7 @@ end
 
 -- Read the observed inventory
 
-local function read_with_party(party)
-
-    if not party then
-        return nil, "Invalid party reading"
-    end
-
-    local storage, err =
-        storage_reader.read_storage()
-
-    if not storage then
-        return nil, err or "Invalid storage reading"
-    end
-
+local function assemble_inventory(party, storage)
     local valid, identity_error =
         validate_identities(party, storage)
 
@@ -86,6 +74,44 @@ local function read_with_party(party)
     }
 end
 
+local function read_with_party(party)
+    if not party then return nil, "Invalid party reading" end
+    local storage, err = storage_reader.read_storage()
+    if not storage then return nil, err end
+    return assemble_inventory(party, storage)
+end
+
+local function new(core)
+    local pc = storage_reader.new(core)
+    local previous_json, previous_inventory
+    local reader = {}
+
+    function reader.reset()
+        pc.reset()
+        previous_json, previous_inventory = nil, nil
+    end
+
+    function reader.read_with_party(party, party_json)
+        local storage, err = pc.read_storage()
+        if not storage then
+            reader.reset()
+            return nil, err
+        end
+        if previous_inventory and storage == previous_inventory.storage and party_json == previous_json then
+            return previous_inventory
+        end
+
+        local inventory, identity_error = assemble_inventory(party, storage)
+        if not inventory then
+            reader.reset()
+            return nil, identity_error
+        end
+        previous_json, previous_inventory = party_json, inventory
+        return inventory
+    end
+
+    return reader
+end
 
 -- Public interface
 
@@ -100,4 +126,5 @@ end
 return {
     read_inventory = read_inventory,
     read_with_party = read_with_party,
+    new = new,
 }

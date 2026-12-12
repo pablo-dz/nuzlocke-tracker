@@ -1,12 +1,12 @@
 # Nuzlocke Tracker — roadmap y continuidad
 
-Última auditoría local: 11 de diciembre de 2026. El backend de salas, la sincronización y el panel quedaron en el commit local `3c7229e`. La referencia local de `origin/develop` sigue en la PR #9, que cerró el tracker local.
+Última auditoría local: 11 de diciembre de 2026. La [PR #10](https://github.com/pablo-dz/nuzlocke-tracker/pull/10) se fusionó en `develop` como `a0763fd`. Se verificó que incluye `3c7229e` (salas y panel) y `12d136f` (lector de Emerald y pruebas).
 
 La prioridad es completar el tracker automático, primero en local y luego en salas multijugador. El PvP se retomará cuando el tracker esté validado de extremo a extremo.
 
 ## Próximo paso
 
-El lector y los escenarios de Emerald quedan consolidados con sus pruebas. El benchmark queda pendiente de revisión. Después corresponde preparar la entrega de salas para revisión.
+La rama `perf/emerald-pc-scans` consolida la optimización de los escaneos del PC y su benchmark sobre el merge de la PR #10. Quedan la revisión de ese bloque y la comprobación física en la LAN cuando esté disponible el segundo equipo.
 
 ## Estado por fases
 
@@ -562,6 +562,27 @@ Se ejecutó el combate una vez más en una sala separada del servidor piloto. La
 
 La publicación y la consulta anterior se ejecutaron desde la Mac anfitriona. La sala conserva la evidencia para que el segundo equipo pueda abrir el panel cuando esté disponible. La prueba física del acceso desde ese equipo sigue pendiente.
 
+### Rendimiento con el PC lleno
+
+`python3 scripts/benchmark_mgba_inventory.py` mide el puente de producción, el receptor TCP, SQLite y una sala temporal en loopback. Usa una copia del checkpoint de Oldale y clona registros válidos con identidades distintas hasta ocupar las 420 ranuras. El escenario de cambios altera los PS del Pokémon del equipo cuatro veces en la copia de prueba. Se tomaron tres muestras de 2.400 frames headless por escenario en la Mac del proyecto. No hubo lecturas inválidas.
+
+| Escenario | CPU de mGBA | Pico de RAM de mGBA | Snapshots | JSON al tracker | Cuerpo de hechos / vistas a la sala |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PC lleno sin puente | 0,63 s | 25,30 MiB | — | — | — |
+| Cuatro Pokémon en PC, en reposo | 0,77 s | 24,56 MiB | 2 | 4.316 B | 1.295 B / 1.465 B |
+| PC lleno, en reposo | 1,94 s | 28,27 MiB | 2 | 328.844 B | 1.299 B / 48.083 B |
+| PC lleno, cuatro cambios de PS | 1,96 s | 29,17 MiB | 6 | 986.532 B | 1.299 B / 48.083 B |
+
+El puente hizo 81 escaneos en cada escenario conectado. Con el PC lleno, cada cambio de PS añadió un snapshot de 164.422 bytes al enlace local. Los hechos de sala no crecieron en la mediana de las tres muestras. La vista final se publicó entre 0,057 y 2,034 s después del cierre del puente, con los intervalos de sincronización activos. Los archivos SQLite principales cerrados midieron 148 KiB en el tracker y entre 44 y 88 KiB en la sala. Esta prueba mide cuerpos JSON, archivos principales y recursos del proceso mGBA. Quedan por medir el coste de los procesos Python, el pico de WAL y la latencia y capacidad bajo carga concurrente en la LAN. Pasaron las 162 pruebas Python, siete suites por versión de Lua y la regresión `wild-capture-to-pc --check-bridge`.
+
+### Reutilización del PC validado
+
+El puente sigue leyendo el equipo en cada frame y comprobando el PC con la frecuencia anterior. Cuando la caja actual es válida, el puntero sigue en la misma dirección y los 33.600 bytes leídos coinciden con la validación anterior, reutiliza los registros del PC. Cuando también coincide el equipo, reutiliza la observación validada. Un cambio de puntero o de datos vuelve a pasar por la decodificación y los controles de integridad. Las discontinuidades y las lecturas inválidas descartan la referencia.
+
+Se compararon tres ejecuciones de 2.400 frames por escenario desde el merge `a0763fd` y con el cambio aplicado. En reposo con el PC lleno, la CPU mediana de mGBA pasó de 1,92 a 0,82 s y el pico de RSS mediano pasó de 28,22 a 29,02 MiB. Con cuatro cambios de PS pasó de 2,03 a 0,91 s de CPU y de 29,09 a 29,52 MiB de RSS. Con cuatro Pokémon en el PC pasó de 0,79 a 0,74 s de CPU. Cada perfil mantuvo el número de escaneos, los snapshots y los bytes JSON del puente. Las mediciones corresponden a mGBA headless con un tracker y una sala de loopback.
+
+La prueba Lua cubre un cambio de ranura, una relocalización, un registro inválido y una identidad duplicada entre equipo y PC. Pasaron las 162 pruebas Python, ocho suites en cada versión de Lua y seis escenarios con el puente: captura al PC, inventario inválido en captura, rebobinado, recuperación de sala, interrupciones y Roxanne.
+
 ## Criterio de cierre del tracker
 
 El tracker debe permitir que los jugadores completen una partida compatible con seguimiento automático del inventario, las capturas y el progreso. Deben poder configurar las reglas, consultar las infracciones y los casos indeterminados, y retomar la sesión tras un corte. En salas, el progreso de cada jugador debe mantenerse separado y sincronizarse en vivo. Estas capacidades se validarán de extremo a extremo en una partida real.
@@ -585,7 +606,7 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 3. La prueba de derrota de 3.3.1 verificó desmayo, curación y reapertura de SQLite. Siguen pendientes una prueba real del ciclo de traslados de inventario y la auditoría del historial completo.
 4. Validación de mapa filtrado en mGBA, partida activa y compatibilidad de ROM/revisión aún pendientes. Fuentes técnicas no sustituyen observación real.
 5. Obtener el nivel de los Pokémon del PC a partir de su experiencia y curva de crecimiento para completar la vista de inventario.
-6. Quedan pendientes las mediciones de rendimiento con el PC lleno, la latencia LAN y la escalabilidad multijugador.
+6. Existe una línea base headless de CPU y RAM de mGBA y de tráfico con el PC lleno. Siguen pendientes los recursos de los procesos Python, la latencia LAN y la escalabilidad multijugador. El cliente sigue bajo el control del jugador.
 
 ## Registro de avances (mantener actualizado)
 
