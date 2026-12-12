@@ -89,7 +89,15 @@ end
 
 -- Public interface
 
+local function read_inventory()
+    local party, err = party_reader.read_party()
+    if not party then
+        return nil, err
+    end
+    return read_with_party(party)
+end
+
 return {
-    read_inventory = function() return read_with_party(party_reader.read_party()) end,
+    read_inventory = read_inventory,
     read_with_party = read_with_party,
 }

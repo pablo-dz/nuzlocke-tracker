@@ -2,7 +2,10 @@ local root = assert(os.getenv("NUZLOCKE_MGBA_ROOT"))
 local scenario = assert(os.getenv("NUZLOCKE_MGBA_SCENARIO"))
 local prepare = scenario == "prepare-wild-escape"
 local later_capture = scenario == "wild-escape-then-capture"
-local level_cap = scenario == "level-cap-crossing" or scenario == "level-cap-review"
+local rules_progression = scenario == "rules-progression"
+local natural_training = rules_progression or scenario == "natural-level-crossing"
+local level_cap = rules_progression or natural_training
+    or scenario == "level-cap-crossing" or scenario == "level-cap-review"
 local midbattle = scenario == "wild-escape-midbattle"
 local replay = scenario == "wild-escape" or later_capture
 local menu_frame = 940
@@ -14,16 +17,38 @@ if not emu:loadStateFile(fixture, C.SAVESTATE.RTC) then
 end
 
 local start_frame = emu:currentFrame()
+local stage_start
+local badges = rules_progression and dofile(root .. "/tests/mgba/native-badges.lua")
 local callback2_address = 0x030022C4
 local overworld_callback = emu:read32(callback2_address)
 local button = C.GBA_KEY
 local captured
 local battle_started, second_battle, return_frame, victory, read_party
+local training_wins, finished_training, walk_left = 0, false, true
+local starter
+if rules_progression then
+    assert(badges.mask() == 0, "Expected a checkpoint before the first badge")
+    callbacks:add("testBeforeFrame", function()
+        if not stage_start then return end
+        local frame = emu:currentFrame() - start_frame
+        if frame == stage_start + 16 then
+            assert(victory and read_party()[1].level == 9, "Expected to win and reach level nine first")
+            badges.start("stone")
+        elseif frame == stage_start + 24 then
+            assert(badges.mask() == 1, "Expected the Stone Badge")
+            badges.verify_stone_story()
+        elseif frame == stage_start + 1816 then
+            badges.start("knuckle")
+        end
+    end)
+end
 if level_cap then
     package.path = root .. "/integrations/mgba/?.lua;" .. package.path
     read_party = require("games.emerald.party").read_party
-    local starter = assert(read_party())[1]
+    starter = assert(read_party())[1]
     assert(starter.level == 8 and starter.species == 280, "Expected the reference level-eight Torchic")
+end
+if level_cap and not natural_training then
     -- Seed the test starter one EXP short of level nine; the battle awards the remaining EXP.
     local address = 0x020244EC
     local key = starter.pid ~ starter.ot_id
@@ -102,6 +127,28 @@ end
 
 callbacks:add("keysRead", function()
     local frame = emu:currentFrame() - start_frame + (midbattle and menu_frame or 0)
+    if stage_start and frame >= stage_start then
+        emu:setKeys(not badges.idle() and frame % 16 < 3 and (1 << button.A) or 0)
+        return
+    end
+    if natural_training and finished_training then
+        emu:setKeys(0)
+        return
+    end
+    if natural_training and victory and emu:read32(callback2_address) == overworld_callback then
+        local team = read_party()
+        if team and team[1].level >= 9 then
+            finished_training = true
+            if rules_progression then stage_start = frame + 60 end
+            emu:setKeys(0)
+        else
+            local x = emu:read16(emu:read32(0x03005D8C))
+            if x >= 16 then walk_left = true end
+            if x <= 13 then walk_left = false end
+            emu:setKeys(1 << (walk_left and button.LEFT or button.RIGHT))
+        end
+        return
+    end
     if level_cap and battle_started then
         -- Start attacking only after the encounter begins; its entry frame can vary.
         emu:setKeys(not victory and frame % 16 < 3 and (1 << button.A) or 0)
@@ -138,7 +185,12 @@ assert(loadfile(root .. "/integrations/mgba/game_state_probe.lua"))(
             captured = true
         end
         if level_cap and tag == "IN_BATTLE_FALL" and outcome == 1 then victory = true end
+        if natural_training and tag == "IN_BATTLE_FALL" then
+            assert(outcome == 1, "Expected to win each training battle")
+            training_wins = training_wins + 1
+        end
         if tag == "IN_BATTLE_RISE" then
+            if natural_training then victory = false end
             local elapsed = emu:currentFrame() - start_frame
             if return_frame then
                 second_battle = second_battle or elapsed
@@ -186,6 +238,18 @@ local full_trace = {
 }
 
 callbacks:add("testFinished", function()
+    if rules_progression then
+        assert(finished_training and read_party()[1].level == 9 and badges.mask() == 3 and badges.idle(),
+            "Expected the level increase and both completed badge awards")
+        print(string.format("TEST_OK Reached level nine through %d wins and observed both badges", training_wins))
+        return
+    end
+    if natural_training then
+        assert(finished_training and read_party()[1].level == 9 and training_wins > 1,
+            "Expected to reach level nine through multiple native battles")
+        print(string.format("TEST_OK Reached level nine after %d wins without seeding EXP", training_wins))
+        return
+    end
     if level_cap then
         assert(victory and read_party()[1].level == 9, "Expected to reach level nine by winning the battle")
         print("TEST_OK Won a wild battle and reached level nine")

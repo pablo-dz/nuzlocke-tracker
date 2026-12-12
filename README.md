@@ -60,4 +60,8 @@ Abre [el panel de salas](http://127.0.0.1:8770/dashboard). Con tu token puedes c
 
 Si el panel no carga, comprueba [el estado de la API](http://127.0.0.1:8770/health). El servicio activo responde con `"status":"ok"`.
 
-**Validado hasta ahora.** Dos equipos compartieron capturas y recuperaron eventos guardados durante un corte de red. [Avance del proyecto](docs/ROADMAP.md)
+**Validado hasta ahora.** Dos equipos compartieron capturas y recuperaron los eventos guardados durante un corte de red. En una partida real, la primera medalla apareció en la sala y el tracker la volvió a leer al reabrir el juego. Queda validar más etapas y reglas durante una partida compartida. [Avance del proyecto](docs/ROADMAP.md)
+
+El lector actualizado registró menos avisos de inventario interrumpido por combate en una prueba jugada en dos equipos. El tracker sigue avisando cuando pierde el seguimiento del inventario. [Resultados de las pruebas](docs/ROADMAP.md#comparación-del-lector-en-dos-equipos)
+
+Una prueba automática completó el combate contra Roxanne y recibió la Medalla Piedra. Otro jugador pudo ver en la sala la infracción de nivel anterior y la revisión con el nuevo límite. [Resultados de las pruebas](docs/ROADMAP.md#combate-completo-contra-roxanne)

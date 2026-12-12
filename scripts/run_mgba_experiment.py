@@ -37,12 +37,16 @@ SCENARIOS = {
     "prepare-oldale": Scenario(1360, "prepare-oldale.lua", save_state="oldale.ss0"),
     "oldale-center": Scenario(180, "oldale-center.lua", load_state="oldale.ss0"),
     "badge-progress": Scenario(56, "badge-progress.lua", load_state="oldale.ss0"),
+    "badge-progression": Scenario(3600, "badge-progress.lua", load_state="oldale.ss0"),
+    "roxanne-gym": Scenario(15500, "roxanne-gym.lua", load_state="oldale.ss0"),
     "prepare-wild-escape": Scenario(
         940, "wild-escape.lua", load_state="oldale.ss0", save_state="wild-escape.ss0"
     ),
     "wild-escape": Scenario(3300, "wild-escape.lua", load_state="oldale.ss0"),
     "level-cap-crossing": Scenario(3200, "wild-escape.lua", load_state="oldale.ss0"),
     "level-cap-review": Scenario(3200, "wild-escape.lua", load_state="oldale.ss0"),
+    "natural-level-crossing": Scenario(12000, "wild-escape.lua", load_state="oldale.ss0"),
+    "rules-progression": Scenario(15000, "wild-escape.lua", load_state="oldale.ss0"),
     "wild-escape-then-capture": Scenario(8100, "wild-escape.lua", load_state="oldale.ss0"),
     "wild-escape-midbattle": Scenario(400, "wild-escape.lua", load_state="wild-escape.ss0"),
     "wild-victory": Scenario(1700, "wild-victory.lua", load_state="wild-escape.ss0"),
@@ -159,7 +163,10 @@ def run_scenario(args, name):
                 receiver = bridge_receiver(workdir, scenario=name)
             else:
                 receiver = nullcontext((None, None))
-            replays = ("wild-capture", "wild-capture") if name == "wild-capture-resume" else (name,)
+            replays = {
+                "wild-capture-resume": ("wild-capture", "wild-capture"),
+                "badge-progression": (name, "badge-progression-resume"),
+            }.get(name, (name,))
             with receiver as (database, bridge_port):
                 for replay in replays:
                     result = subprocess.run(
