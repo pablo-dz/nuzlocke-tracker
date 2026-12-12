@@ -1,0 +1,88 @@
+"""Check coherent player views, bounded review history, and stale updates."""
+
+from contextlib import closing
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+from apps.rooms.storage import RoomStore
+from apps.rooms.view import ViewConflict
+from apps.tracker.level_caps import LevelCapFinding
+from apps.tracker.room_sync import enroll_run, read_batch
+from apps.tracker.room_view import REVIEW_LIMIT, read_room_view
+from apps.tracker.storage import TrackerStorage
+from test_inventory_storage import mon, snapshot
+
+
+class RoomViewTests(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.tracker = self.enterContext(closing(TrackerStorage(folder / "tracker.sqlite3", "save", "BPEE")))
+        self.rooms_file = folder / "rooms.sqlite3"
+        self.rooms = self.enterContext(closing(RoomStore(self.rooms_file)))
+        self.source = enroll_run(self.tracker)
+        self.room, self.player = str(uuid4()), str(uuid4())
+        self.rooms.create_room(self.room, "Oldale", self.player, "May")
+        self.rooms.bind_run(self.room, self.player, self.source, "BPEE")
+        self.session = self.tracker.start_session()
+
+    def view(self, position):
+        key, view = read_room_view(self.tracker, position, None)
+        return key, dict(view, source_id=self.source)
+
+    def test_view_can_advance_without_a_new_durable_fact_and_rejects_older_data(self):
+        self.tracker.record_context_event(self.session, 1, "progress_observed", {"badge_mask": 1, "league_cleared": False})
+        self.tracker.record(self.session, snapshot(1, [mon()], [mon(pid=2, box=1)]), [])
+        self.assertIsNone(read_room_view(self.tracker, 0, None))
+        batch = read_batch(self.tracker, 0)
+        position = batch["facts"][-1]["position"]
+        key, first = self.view(position)
+        with self.assertRaises(ViewConflict):
+            self.rooms.publish_view(self.room, self.player, first)
+        self.rooms.apply_batch(self.room, self.player, batch)
+        received = self.rooms.publish_view(self.room, self.player, first)
+        self.assertEqual(self.rooms.publish_view(self.room, self.player, first), received)
+        self.assertIsNone(read_room_view(self.tracker, position, key))
+        self.assertEqual({item["location"] for item in first["inventory"]["items"]}, {"party", "box"})
+        self.assertEqual(first["progress"]["badge_mask"], 1)
+        self.assertNotIn("current", first["progress"])
+
+        self.tracker.record(self.session, snapshot(2, [], [mon(pid=2, box=1)]), [])
+        _, second = self.view(position)
+        self.assertEqual(second["inventory"]["unknown_count"], 1)
+        self.assertEqual([item["location"] for item in second["inventory"]["items"]], ["box"])
+        self.rooms.publish_view(self.room, self.player, second)
+        with self.assertRaises(ViewConflict):
+            self.rooms.publish_view(self.room, self.player, first)
+        with closing(RoomStore(self.rooms_file)) as reopened:
+            self.assertEqual(reopened.get_view(self.room, self.player)["observation"]["inventory"]["sequence"], 2)
+
+    def test_review_keeps_bounded_recent_evidence_without_truncating_local_history(self):
+        self.tracker.record_context_event(self.session, 1, "progress_observed", {"badge_mask": 0, "league_cleared": False})
+        identity = "00000064:00000001"
+        for sequence in range(1, REVIEW_LIMIT + 3):
+            finding = LevelCapFinding("review", identity, 8, 7, 1, sequence)
+            self.tracker.record(self.session, snapshot(sequence, [mon()]), [], level_findings=[finding])
+        position = self.rooms.apply_batch(self.room, self.player, read_batch(self.tracker, 0))
+        _, view = self.view(position)
+        latest = view["review"]["level_caps"]
+        self.assertTrue(latest["has_more"])
+        self.assertEqual(len(latest["items"]), REVIEW_LIMIT)
+        self.assertEqual(latest["items"][0]["inventory_sequence"], REVIEW_LIMIT + 2)
+        self.assertEqual(latest["items"][0]["progress_sequence"], 1)
+        self.assertEqual(len(self.tracker.get_rule_review()[-1]), REVIEW_LIMIT + 2)
+        self.rooms.publish_view(self.room, self.player, view)
+
+    def test_inventory_validation_preserves_shared_view_and_source_binding(self):
+        self.tracker.record(self.session, snapshot(1, [mon()]), [])
+        _, current = self.view(0)
+        wrong = deepcopy(current)
+        wrong["inventory"]["items"] *= 2
+        with self.assertRaisesRegex(ValueError, "repeated"):
+            self.rooms.publish_view(self.room, self.player, wrong)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.rooms.publish_view(self.room, self.player, dict(current, source_id=str(uuid4())))
+        self.assertIsNone(self.rooms.get_view(self.room, self.player))
+        self.rooms.publish_view(self.room, self.player, current)

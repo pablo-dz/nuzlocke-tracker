@@ -26,6 +26,92 @@ flowchart TD
 
 El lector específico del juego, el transporte, la validación, la persistencia, el motor de reglas y la interfaz tienen responsabilidades separadas. El tracker es la fuente de verdad del inventario y de los hechos observados. La sincronización multijugador y las extensiones futuras consumen esos datos mediante contratos explícitos.
 
+## Salas y participantes
+
+`apps/rooms/storage.py` es la base del backend de salas. Usa SQLite propio y versionado, separado del archivo del tracker. Cada sala tiene un UUID y un propietario que también es participante. La clave `(room_id, player_id)` reserva un espacio de partida para cada participante. Los nombres son de presentación y una misma persona puede tener registros independientes en varias salas.
+
+El llamador suministra los UUID y repite los mismos valores si necesita reintentar. Crear la sala y registrar al propietario es atómico. Un ingreso repetido conserva su fecha de alta. Reutilizar una identidad con datos incompatibles devuelve un error. El servicio HTTP obtiene la identidad a partir de la credencial y comprueba la pertenencia a la sala antes de consultar o escribir.
+
+### Contrato de sincronización v1
+
+`apps/tracker/room_sync.py` inscribe una partida local de forma optativa y asigna un UUID persistente que funciona aunque otra base use el mismo nombre. `RoomStore.bind_run` vincula ese UUID a un participante existente. Una fuente puede vincularse a un solo jugador dentro de una sala. La vinculación de un participante se conserva entre reconexiones y cambios de sesión de mGBA.
+
+El esquema local v9 agrega un diario de referencias a los hechos existentes en `events` y `context_events`. Al inscribir una partida se indexa su historial en orden de sesión, fecha y referencias de origen. El orden anterior a la inscripción es determinista, con desempate por canal y secuencia, y carece de precisión adicional cuando dos hechos comparten hora. Desde la inscripción, el diario registra el orden de escritura dentro de la transacción original. El diario evita almacenar otra copia del contenido.
+
+Cada lote lleva la versión, el UUID de origen, el juego, el cursor anterior y hasta 64 hechos ordenados. Cada hecho conserva su posición, sesión, secuencia y contenido. Los hechos de inventario conservan además el ID del evento y su índice. Las posiciones pueden tener saltos cuando varias partidas comparten una base. El esquema de salas v2 guarda cada hecho y confirma el nuevo cursor en una sola transacción. El remitente continúa desde ese cursor tras reconectar. Un lote ya aplicado se puede repetir con el mismo contenido. Una restauración de una copia antigua de la base requiere reconciliar o volver a establecer su vínculo antes de continuar la sincronización.
+
+Los lotes contienen hechos durables y viajan por HTTP local, incluidos los cortes de observación del emulador. Una vista separada resume el inventario, el progreso y los hallazgos de reglas que corresponde mostrar en la sala.
+
+### Servicio HTTP local
+
+`python3 -m apps.rooms.server serve` arranca la API en `127.0.0.1:8770`. `GET /` identifica el servicio y `GET /health` muestra su estado sin credenciales. La base predeterminada es `.local/rooms.sqlite3`. Se puede usar una base temporal con `--database` antes del subcomando. El operador emite o rota una credencial con `python3 -m apps.rooms.server issue-token UUID_DEL_JUGADOR`. El comando imprime el token y SQLite guarda su huella SHA-256. Las peticiones de sala usan `Authorization: Bearer <token>`.
+
+![Respuesta JSON de la ruta de estado de la API con el valor ok.](images/api-estado.png)
+
+| Operación | Petición | Permiso |
+| --- | --- | --- |
+| Crear sala | `POST /v1/rooms` con `room_id`, `name` y `display_name` | Jugador con credencial válida |
+| Consultar sala, miembros e identidad autenticada (`viewer_id`) | `GET /v1/rooms/{room_id}` | Miembro |
+| Agregar participante | `POST /v1/rooms/{room_id}/members` con `player_id` y `display_name` | Propietario. El jugador agregado requiere credencial |
+| Vincular una partida | `PUT /v1/rooms/{room_id}/run` con `source_id` y `game_code` | Miembro, en su propio espacio |
+| Consultar el cursor | `GET /v1/rooms/{room_id}/run` | Miembro, en su propio espacio |
+| Enviar un lote | `POST /v1/rooms/{room_id}/facts` con el lote v1 | Miembro, en su propio espacio |
+| Consultar eventos | `GET /v1/rooms/{room_id}/facts` con `player_id`, `after` y `limit` opcionales | Miembro de la sala. El jugador consultado es el propio por defecto |
+| Publicar última observación | `PUT /v1/rooms/{room_id}/view` con la vista v1 | Miembro, en su propio espacio |
+| Consultar última observación | `GET /v1/rooms/{room_id}/view` con `player_id` opcional | Miembro de la sala. El jugador consultado es el propio por defecto |
+
+Los cuerpos JSON admiten hasta 2 MiB y los lotes mantienen el límite de 64 hechos. El servicio atiende peticiones en serie. `http.server` está destinado a este entorno de prueba y a una LAN privada de confianza. [Documentación de Python](https://docs.python.org/3/library/http.server.html)
+
+### Abrir una sala de prueba
+
+Con la API local en ejecución, prepara un jugador desde otra terminal en la raíz del repositorio. Guarda el UUID y el token en privado.
+
+```sh
+player_id=$(python3 -c 'import uuid; print(uuid.uuid4())')
+printf 'ID de jugador: %s\n' "$player_id"
+python3 -m apps.rooms.server issue-token "$player_id"
+```
+
+Abre [el panel](http://127.0.0.1:8770/dashboard), elige **Crear sala** e introduce el nombre, tu nombre de jugador y el token. Para invitar a otra persona, emite su propia credencial en el servidor y agrégala al panel mediante su ID de jugador. Abre **Compartir sala** para copiar el enlace. El invitado abre ese enlace y pega su propio token.
+
+La página usa la API del mismo origen. El token permanece en memoria durante la sesión de la pestaña y se envía en el encabezado de autorización. La interfaz usa `viewer_id` para mostrar los controles del propietario. El servidor comprueba el permiso al agregar participantes. La vista consulta solo al jugador elegido, pausa las consultas al ocultar la pestaña y conserva la última publicación durante errores de conexión. Para que aparezcan datos, vincula la partida del jugador con `--room` y déjala enviar sus observaciones.
+
+### HTTPS en una LAN privada
+
+Elige la IPv4 privada del equipo que alojará la sala. Este ejemplo prepara un certificado de prueba válido para esa IP y arranca la API. Sustituye `192.168.1.10` por la IP real del equipo anfitrión. El directorio y la clave quedan en `.local/`.
+
+```sh
+room_host=192.168.1.10
+mkdir -p .local/room-tls
+openssl req -x509 -newkey rsa:2048 -nodes -days 14 \
+  -subj "/CN=$room_host" -addext "subjectAltName=IP:$room_host" \
+  -keyout .local/room-tls/server-key.pem -out .local/room-tls/server.pem
+python3 -m apps.rooms.server serve --host "$room_host" \
+  --tls-cert .local/room-tls/server.pem --tls-key .local/room-tls/server-key.pem
+```
+
+En el otro equipo, copia el certificado público `server.pem` por un canal de confianza. La clave privada permanece en el anfitrión. Con el token de tu jugador cargado en `NUZLOCKE_ROOM_TOKEN` y el jugador agregado a la sala, comprueba el estado e inicia el tracker. La IP de la URL debe estar entre los nombres alternativos del certificado.
+
+```sh
+curl --cacert /path/to/server.pem https://192.168.1.10:8770/health
+python3 apps/tracker/main.py --resume mi-partida --room UUID_DE_LA_SALA \
+  --room-url https://192.168.1.10:8770 --room-ca /path/to/server.pem
+```
+
+Con un certificado firmado por una CA de confianza del sistema, el cliente puede usar la URL HTTPS sin `--room-ca`. El despliegue público y su operación quedan pendientes.
+
+### Cliente del tracker
+
+Con la sala creada, el jugador agregado y su token en la variable `NUZLOCKE_ROOM_TOKEN`, usa `python3 apps/tracker/main.py --resume mi-partida --room UUID_DE_LA_SALA`. También funciona con `--start` para una partida nueva. El valor predeterminado es `http://127.0.0.1:8770`. `--room-url` acepta además un origen HTTPS y `--room-ca` permite confiar en un certificado privado.
+
+`apps/tracker/room_client.py` abre SQLite en modo de solo lectura desde un hilo separado. Usa el diario como cola durable y espera la confirmación de cada lote. Consulta SQLite cada 0,5 s cuando el diario se vacía. Sin cambios, esas consultas quedan en local. Tras una caída temporal, vuelve a vincular la misma fuente y continúa desde el cursor de la sala. Los intentos se espacian entre 0,5 y 15 s. Un error permanente de acceso, vínculo o cursor detiene la sincronización y el receptor local sigue activo. Al volver a abrir el tracker se puede retomar con `--resume --room`. El token se lee del entorno y la base del tracker conserva la identidad de origen y el diario.
+
+### Última observación compartida
+
+`apps/tracker/room_view.py` construye la vista desde una transacción de lectura. Incluye especies y ranuras del último inventario observado, niveles disponibles y datos de progreso. Los Pokémon con ubicación desconocida se indican mediante un conteo. El PC queda marcado como no observado cuando el snapshot viene del puente v1. El inventario y el progreso muestran cuándo se observaron. La fecha de recepción del servicio es independiente y ninguna fecha implica una lectura en vivo.
+
+La vista incluye hasta 16 entradas de cada grupo de revisión y señala si hay más. Para buscar la evidencia, conserva las referencias de sesión, secuencia y, cuando existe, el ID del evento. La sala admite una vista v1 de hasta 256 KiB solo si su cursor coincide con los hechos confirmados. El esquema v4 guarda una vista por jugador y rechaza versiones anteriores según el cursor y la secuencia del snapshot. Mientras la vista está al día, el cliente verifica cambios a intervalos de dos segundos y evita reenviarla dentro de la misma conexión.
+
 ## Entorno y repositorio
 
 - macOS, Apple Silicon/Homebrew, zsh, VS Code, mGBA con Lua; Python 3.14 observado en terminal y Lua 5.5.1 instalado. Tests Python con unittest (no asumir pytest).
@@ -81,7 +167,7 @@ Al crear una partida se guardan sus reglas iniciales en la misma transacción qu
 
 `--review` lee las decisiones de reglas persistidas y sus referencias a evidencia desde una sola vista de SQLite. El informe incluye las primeras oportunidades de captura indeterminadas, aunque todavía no exista una captura posterior. Las referencias de contexto combinan sesión y secuencia. Los hallazgos de nivel conservan la secuencia del inventario y citan el evento de subida cuando existe. La consulta carece de efectos sobre los hallazgos guardados.
 
-El esquema usa `user_version=8`, WAL, claves foráneas y transacciones. Las migraciones añaden `context_events` en v3, `permadeath_runs` y `permadeath_deaths` en v4, `capture_zone_maps` y `capture_opportunities` en v5, `capture_zone_options` y `capture_decisions` en v6, `level_cap_stages` y `level_cap_findings` en v7, y `duplicate_clause_runs`, `capture_family_claims` y `capture_duplicate_evidence` en v8. Conservan inventario, sesiones, historial y checkpoints.
+El esquema usa `user_version=9`, WAL, claves foráneas y transacciones. Las migraciones añaden `context_events` en v3, `permadeath_runs` y `permadeath_deaths` en v4, `capture_zone_maps` y `capture_opportunities` en v5, `capture_zone_options` y `capture_decisions` en v6, `level_cap_stages` y `level_cap_findings` en v7, y `duplicate_clause_runs`, `capture_family_claims` y `capture_duplicate_evidence` en v8. La versión 9 añade las tablas para inscribir partidas y sincronizar hechos. Conservan inventario, sesiones, historial y checkpoints.
 
 - `context_events` conserva resultados, cortes y la marca de inicio del canal por sesión. El estado actual se mantiene en memoria. El ID provisional de una captura se guarda en la columna `pokemon_id`, con el lugar de aparición y la evidencia de combate en el payload. Los huecos entre secuencias almacenadas pueden corresponder a mensajes de estado transitorios. Al recuperar una sesión que quedó abierta, el receptor añade una marca de interrupción tras el último evento durable.
 

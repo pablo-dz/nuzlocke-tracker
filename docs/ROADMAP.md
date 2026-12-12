@@ -1,6 +1,6 @@
 # Nuzlocke Tracker — roadmap y continuidad
 
-Última auditoría local: 9 de diciembre de 2026. Las etiquetas describen el estado de trabajo.
+Última auditoría local: 11 de diciembre de 2026. Esta revisión consolida el backend de salas, la sincronización y el panel.
 
 La prioridad es completar el tracker automático, primero en local y luego en salas multijugador. El PvP se retomará cuando el tracker esté validado de extremo a extremo.
 
@@ -31,9 +31,17 @@ La prioridad es completar el tracker automático, primero en local y luego en sa
 | 3.4.1 | Iniciar, listar y retomar partidas locales | Validado con pruebas de CLI y dos sesiones de mGBA headless por TCP y SQLite |
 | 3.4.2 | Consultar inventario y progreso guardados | Validado con inventario de PC y progreso de Emerald por TCP, SQLite y CLI |
 | 3.4.3 | Revisar infracciones y casos indeterminados con su evidencia | Validado con hallazgos reales de Emerald por TCP, SQLite y CLI |
-| 4 | Backend, salas, jugadores, sincronización y persistencia remota | Siguiente tras integrar la entrega local |
-| 5 | Interfaz del tracker y experiencia multijugador | Pendiente |
-| 6 | Validación de extremo a extremo del tracker | Pendiente |
+| 4 | Backend, salas, jugadores, sincronización y persistencia remota | Flujo inicial validado en red privada. Despliegue público pendiente |
+| 4.1 | Identidad de salas y participantes | Validado con SQLite temporal, reapertura y reintentos concurrentes |
+| 4.2 | Vincular partidas locales y definir el contrato de sincronización | Validado entre dos SQLite con eventos de dos sesiones reales de mGBA |
+| 4.3 | Transporte y acceso a salas | API HTTP validada en loopback con credenciales y hechos de mGBA |
+| 4.4 | Cliente de sincronización y reconexión del tracker | Validado con una captura real durante una caída de la API y recuperación posterior |
+| 4.5 | Inventario, progreso y decisiones compartidas | Vista por jugador validada por HTTP con datos de Emerald |
+| 4.6 | Acceso seguro entre equipos y validación de salas | Validado por HTTPS con dos equipos físicos y dos partidas de Emerald |
+| 5 | Interfaz del tracker y experiencia multijugador | En curso |
+| 5.1 | Vista web de una sala existente | Validada en Chrome de escritorio y a ancho móvil con la API local |
+| 5.2 | Crear salas y gestionar participantes desde la interfaz | Creación, alta y acceso por enlace validados en Chrome |
+| 6 | Validación de extremo a extremo del tracker | Capturas y recuperación tras cortes validadas en dos equipos. Pendientes progreso prolongado y reglas activas en la LAN |
 
 ## Estado verificado del repositorio
 
@@ -397,6 +405,78 @@ Los guiones de `wild-escape` y `wild-escape-then-capture` programan los comandos
 Pasaron 136 pruebas Python, seis suites en cada versión de Lua (5.4.7 y 5.5.1), `battle-suite` con 11 de 11, `oldale-center` y los 18 escenarios por TCP y SQLite. En cuatro ensayos adicionales con retrasos controlados en la caminata, la huida y el siguiente ciclo pasaron con primeras entradas entre los frames 426 y 1727. El control negativo `wild-escape --frames 2300` devolvió `FAIL` tras la huida, antes de observar el segundo encuentro.
 
 La validación usa los savestates privados ya preparados. `prepare-wild-escape` quedó inconcluso en una salida aislada porque el límite fijo de 940 frames se alcanzó antes del combate. La regeneración del fixture de referencia en un entorno nuevo queda pendiente. Tras integrar la fase 3.4 en `develop`, el siguiente paso es delimitar el contrato de sesiones y sincronización de la fase 4.
+
+## 4 Backend de salas
+
+### 4.1 Identidad de salas y participantes
+
+`apps/rooms/storage.py` permite crear una sala, registrar a su propietario, agregar participantes y recuperar la lista al reabrir la base. Cada pareja sala–jugador tiene un único espacio reservado para una partida. Los UUID identifican salas y jugadores, y los nombres sirven para mostrarlos. La misma identidad puede participar en varias salas sin que se mezclen sus registros.
+
+El almacén usa un SQLite propio. Una transacción registra la sala y su propietario, y una clave compuesta evita participantes duplicados. Los reintentos con los mismos UUID y datos devuelven el registro original. Los intentos de reutilizar un UUID con otros datos producen un error. Cada sala ocupa una fila y cada participante otra. Las consultas de miembros se limitan a la sala solicitada.
+
+Pasaron 142 pruebas Python y seis suites Lua en cada una de las dos versiones habituales. Seis pruebas Python nuevas verificaron reapertura, aislamiento entre salas, conflictos, rollback, cuatro reintentos concurrentes y rechazo de una base del tracker local. La prueba de concurrencia pasó en 30 repeticiones adicionales. Las pruebas de salas usan datos sintéticos con SQLite real.
+
+### 4.2 Vinculación y sincronización
+
+Una partida inscrita obtiene un UUID independiente de su nombre local. Se vincula al espacio de un jugador en la sala. El receptor acepta lotes v1 de hasta 64 hechos durables de inventario y contexto a partir del último cursor confirmado. Un reintento idéntico devuelve el cursor confirmado. Si cambia un hecho ya aceptado o el lote parte de una posición desconocida, se rechaza sin avanzar. El cursor de sala y la continuidad del emulador tienen registros independientes.
+
+Pasaron 147 pruebas Python, incluidas cinco nuevas de migración, aislamiento, reanudación, saltos de cursor y rollback, y las seis suites Lua en cada versión habitual. `wild-capture-resume --check-bridge` envió hechos de dos sesiones reales de Emerald a una base temporal de sala y verificó un reintento después de reabrirla. La sala conservó las dos sesiones de captura y sus respectivos cortes de transporte local. También pasaron las regresiones de captura al PC, progreso y derrota por TCP.
+
+En una prueba sintética de 16 lotes de 64 cortes, leer el diario, serializar el lote y guardarlo en la base de sala llevó una mediana de 1,49 ms por lote. El JSON compacto midió una mediana de 16.809 bytes por lote, sin tráfico de red. En el tracker, el diario contiene referencias y solo agrega filas para partidas inscritas.
+
+### 4.3 Transporte y acceso a salas
+
+El módulo `apps.rooms.server` expone una API HTTP en `127.0.0.1`. Cada jugador se identifica con una credencial emitida localmente. Solo los miembros pueden consultar una sala y sus eventos, y solo el propietario puede agregar jugadores. Los vínculos y los lotes se escriben en el espacio del jugador que presenta la credencial. El esquema de salas v3 guarda las huellas de los tokens y permite rotarlos sin cambiar la identidad o las partidas asociadas.
+
+Pasaron 151 pruebas Python y seis suites Lua en ambas versiones habituales. Cuatro pruebas nuevas cruzaron el protocolo HTTP y comprobaron permisos, escrituras por jugador, reintentos, rotación, límite de tamaño y migración. En `wild-capture-resume --check-bridge`, el servicio local rechazó el lote de un jugador ajeno y aceptó el reintento autorizado tras reiniciar. Los eventos de dos sesiones reales de Emerald llegaron a la base de sala mediante HTTP. También pasaron captura al PC, progreso y derrota por TCP.
+
+### 4.4 Cliente de sincronización y reconexión
+
+`--start` y `--resume` aceptan `--room UUID` para activar el cliente del tracker. El cliente abre SQLite en modo de solo lectura desde un hilo separado. Envía los lotes del diario y, al reconectar, vuelve a consultar el cursor confirmado por la sala. En reposo consulta el diario cada 0,5 s sin enviar peticiones HTTP. Si la API falla, los reintentos se espacian hasta un máximo de 15 s. La captura de mGBA sigue guardando en la base local durante todo el corte.
+
+Pasaron 155 pruebas Python y las seis suites Lua en ambas versiones habituales. Las pruebas nuevas verificaron ambas opciones de la CLI, una credencial ausente, una respuesta truncada y un acuse perdido después de confirmar una transacción. `wild-capture-resume --check-bridge` registró una segunda captura con el servicio detenido, observó el fallo HTTP real y verificó la recuperación de todos los eventos tras reiniciarlo. También pasaron las regresiones por TCP de captura al PC, progreso y derrota.
+
+### 4.5 Inventario, progreso y decisiones compartidas
+
+Cada miembro puede consultar por HTTP la última observación que publicó otro jugador de su sala. Incluye las especies y ranuras del equipo y el PC, el conteo de Pokémon con ubicación desconocida, las medallas, el estado de la Liga y hasta 16 hallazgos recientes por categoría. Los hallazgos conservan sus referencias al diario. Se indica si hay más resultados y el historial completo se conserva en el tracker local. El inventario y el progreso llevan la fecha de observación y la sala registra aparte cuándo recibió la vista.
+
+El cliente publica una vista compacta cuando el cursor de evidencia está confirmado y detecta un cambio en el diario o el último snapshot. Las comprobaciones de publicación se espacian dos segundos. El esquema de salas v4 conserva una sola vista por jugador, acepta reintentos idénticos y rechaza revisiones anteriores.
+
+Pasaron 159 pruebas Python y seis suites en cada versión de Lua. Con Emerald real, `wild-capture-resume --check-bridge` verificó el equipo, el PC, el progreso y una decisión de reobservación enlazada a la captura anterior tras una caída del servicio. También pasaron captura al PC, progreso, cruce del límite de nivel y derrota por TCP. Con 426 Pokémon sintéticos y ningún hallazgo, el JSON compacto ocupó 48.200 bytes. Leerlo y serializarlo tomó una mediana de 2,33 ms en 20 ejecuciones locales.
+
+### 4.6 Acceso seguro entre equipos
+
+La API publica `GET /` y `GET /health` para verificar que responde. La información de las salas conserva el acceso por credencial. El servidor acepta HTTPS en una interfaz privada específica con un certificado y su clave. El cliente comprueba la confianza en el certificado y el nombre o la IP del servicio. HTTP sigue disponible en loopback para desarrollo local.
+
+Pasaron 161 pruebas Python y seis suites en cada versión de Lua. `scripts/check_rooms_tls.py` validó dos trackers con bases y credenciales independientes mediante HTTPS en la misma máquina. Cada jugador consultó el progreso publicado por el otro. También se verificó el rechazo de un certificado sin confianza y el rechazo de una IP ausente del certificado. `wild-capture-resume --check-bridge` pasó como regresión de Emerald y la vista de sala. La guía explica cómo repetirlo en una LAN privada. La prueba en dos equipos físicos se completó después, durante la validación del flujo de salas.
+
+## 5 Interfaz de salas
+
+### 5.1 Vista web de una sala existente
+
+El servidor publica `/dashboard`. La página abre una sala con el UUID y el token de un miembro. Permite elegir un jugador y consultar su equipo, PC, medallas y decisiones recientes con sus referencias. Distingue la fecha observada de la fecha de publicación y muestra la última observación si se pierde la conexión. Se conserva el token solo en la memoria de la pestaña. La vista del jugador seleccionado se consulta cada cuatro segundos con la pestaña visible. El listado de participantes se carga al entrar.
+
+Pasaron 162 pruebas Python. Chrome verificó el ingreso, las pestañas de equipo, PC y reglas, el cambio a un jugador sin publicaciones, el ancho móvil y el borrado del token al salir. La prueba del navegador usó una sala temporal con datos sintéticos. Por separado, `wild-capture-resume --check-bridge` verificó que los hechos de Emerald siguieran llegando a la misma API que consulta el panel.
+
+### 5.2 Gestión de salas desde la interfaz
+
+El panel permite crear una sala con el token del jugador, agregar participantes desde la cuenta propietaria y compartir un enlace que contiene el UUID de la sala. El invitado entra con su propio token. La emisión de credenciales se hace desde la CLI local. El panel actualiza la lista después de agregar a alguien y permite recargarla manualmente.
+
+Pasaron 162 pruebas Python y la validación de sintaxis del JavaScript. Chrome creó una sala, agregó un jugador y entró desde el enlace como invitado. La prueba simuló perder la confirmación de creación después de guardarla y verificó que el reintento dejó exactamente una sala. El invitado vio la sala con su identidad y sin el control de alta de participantes.
+
+### Validación con dos equipos físicos
+
+El 11 de diciembre de 2026, el anfitrión publicó una captura de Emerald en una sala HTTPS. Desde el segundo ordenador, el invitado leyó ese inventario, vinculó su propia partida y publicó eventos y vistas de mGBA. El anfitrión consultó con su propia credencial el inventario y progreso del invitado y recibió HTTP 200. En la comprobación se registraron dos orígenes independientes y 15 hechos guardados, con inventario de equipo y PC separado por jugador.
+
+La primera conexión falló tras un cambio de IP del anfitrión. Actualizar el certificado, la dirección del servidor y el paquete del invitado recuperó el acceso sin cambiar la sala ni sus credenciales. La fase 6 queda para comprobar sesiones prolongadas, cortes y reanudación en dos equipos durante una partida real.
+
+### Prueba de recuperación en dos equipos
+
+El 11 de diciembre de 2026, se apagó durante 45 segundos el servicio HTTPS de la sala de prueba. El anfitrión guardó una captura durante el corte y publicó cinco eventos al restablecer la API. Su cursor pasó de 11 a 16 y el reenvío del mismo lote conservó el cursor. El invitado, cuyo primer registro precedió al corte por casi ocho minutos, se reconectó por HTTPS y publicó un evento de cierre del puente de mGBA que se había guardado durante el corte. Su cursor pasó de 50 a 51. La base conservó las dos fuentes por separado y sin duplicados entre los eventos recuperados.
+
+Al reconectar en la primera prueba, el invitado volvió a publicar primero su última vista anterior al corte. Con el servicio ya activo, recargó el script de mGBA y la sala recibió una inicialización nueva, una observación de progreso y un snapshot de inventario en el cursor 54. El ensayo local `wild-capture-resume --check-bridge` también aprobó.
+
+En la segunda prueba, ambos equipos mantuvieron el seguimiento durante un corte de 90 segundos. El anfitrión guardó una captura de prueba y publicó cinco eventos al volver la API, con avance del cursor de 21 a 26. El invitado guardó una captura real, un desmayo y una subida de nivel, entre otros hechos, y publicó los 15 eventos del corte, con avance de 54 a 69. Ambas capturas quedaron en el inventario compartido de sus jugadores. Se verificó el reintento idéntico del anfitrión y la ausencia de duplicados entre los eventos recuperados. Los intervalos de inventario inválido del invitado también se conservaron como eventos. Sigue pendiente un recorrido prolongado que abarque varias etapas de una partida.
 
 ## Criterio de cierre del tracker
 

@@ -1,22 +1,63 @@
 # Nuzlocke Tracker
 
-A real-time multiplayer Nuzlocke tracking platform.
+Juega **Pokémon Emerald** en mGBA y deja que el tracker registre tu equipo, el PC, tus capturas y tus medallas. Puedes cerrar el juego, volver más tarde y retomar el seguimiento de la misma partida.
 
-## Objectives
+**Disponible hoy**. Seguimiento local desde la terminal y una vista web para crear y consultar salas. Dos equipos en la misma red privada compartieron sus partidas por HTTPS y recuperaron eventos guardados durante un corte del servicio.
 
-- Automatic game state tracking.
-- Persistent gameplay history.
-- Real-time multiplayer rooms.
-- Configurable Nuzlocke rules.
-- ROM hack and randomizer support.
-- Pokémon Showdown integration.
+## Empieza a jugar
 
-## Initial development
+Necesitas Python 3.11 o superior, mGBA 0.10.5 y tu propia copia de **Pokémon Emerald en inglés, revisión 0**.
 
-- Game: Pokémon Emerald
-- Emulator: mGBA
-- Languages: Lua and Python
+### 1. Inicia el tracker
 
-## Status
+Abre una terminal en la carpeta del repositorio. Este bloque crea el archivo que cargarás en mGBA y arranca el seguimiento. Deja la terminal abierta.
 
-Early development.
+```sh
+mkdir -p .local
+cat > .local/start-tracker.lua <<EOF
+local scripts = [[$PWD/integrations/mgba]]
+package.path = scripts .. "/?.lua;" .. package.path
+dofile(scripts .. "/inventory_bridge.lua")
+EOF
+python3 apps/tracker/main.py --start mi-partida
+```
+
+### 2. Conecta mGBA
+
+Abre Pokémon Emerald en mGBA. Ve a **Tools → Scripting** y carga `.local/start-tracker.lua`. La primera terminal mostrará la conexión cuando el script empiece a enviar datos.
+
+Si `.local` está oculta en el selector de archivos de macOS, pulsa `⌘ + ⇧ + .` para verla.
+
+### 3. Mira lo que registró
+
+Desde otra terminal en la carpeta del repositorio, consulta el último equipo, PC y progreso guardados.
+
+```sh
+python3 apps/tracker/main.py --inspect mi-partida
+```
+
+![Salida de ejemplo del tracker con Torchic y Poochyena en el equipo, dos Pokémon en el PC y una medalla registrada.](docs/images/tracker-inventario.png)
+
+| Si quieres… | Ejecuta |
+| --- | --- |
+| Ver tus partidas | `python3 apps/tracker/main.py --list-runs` |
+| Seguir jugando otro día | `python3 apps/tracker/main.py --resume mi-partida` y vuelve a cargar el script en mGBA |
+| Revisar decisiones de reglas | `python3 apps/tracker/main.py --review mi-partida` |
+
+**Reglas opcionales.** Al crear la partida, añade `--permadeath` para registrar los desmayos como exclusiones permanentes. También puedes configurar la primera captura por zona, la excepción shiny, los duplicados por familia y los límites de nivel. [Cómo configurar las reglas](docs/PROJECT_CONTEXT.md#reglas-nuzlocke)
+
+## Ver una sala en el navegador
+
+Para jugar en local, los tres pasos anteriores son suficientes. Para ver una sala compartida, inicia el servicio en otra terminal.
+
+```sh
+python3 -m apps.rooms.server serve
+```
+
+Abre [el panel de salas](http://127.0.0.1:8770/dashboard). Con tu token puedes crear una sala o entrar a una que te compartieron. Si la creaste, puedes agregar jugadores y copiar el enlace. Dentro de la sala, elige a un jugador para ver su equipo, PC, medallas y decisiones recientes. [Cómo emitir un token y probar una sala](docs/PROJECT_CONTEXT.md#abrir-una-sala-de-prueba)
+
+![Panel de la sala Ruta 101 con dos jugadores, tres medallas y el equipo de May en una partida de ejemplo.](docs/images/sala-dashboard.png)
+
+Si el panel no carga, comprueba [el estado de la API](http://127.0.0.1:8770/health). El servicio activo responde con `"status":"ok"`.
+
+**Validado hasta ahora.** Dos equipos compartieron capturas y recuperaron eventos guardados durante un corte de red. [Avance del proyecto](docs/ROADMAP.md)
