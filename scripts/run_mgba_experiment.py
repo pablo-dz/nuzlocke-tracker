@@ -36,6 +36,7 @@ SCENARIOS = {
     "boot": Scenario(240, "boot.lua"),
     "prepare-oldale": Scenario(1360, "prepare-oldale.lua", save_state="oldale.ss0"),
     "oldale-center": Scenario(180, "oldale-center.lua", load_state="oldale.ss0"),
+    "pc-transfer": Scenario(2800, "pc-transfer.lua", load_state="oldale.ss0"),
     "badge-progress": Scenario(56, "badge-progress.lua", load_state="oldale.ss0"),
     "badge-progression": Scenario(3600, "badge-progress.lua", load_state="oldale.ss0"),
     "roxanne-gym": Scenario(15500, "roxanne-gym.lua", load_state="oldale.ss0"),

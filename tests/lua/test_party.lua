@@ -71,4 +71,20 @@ memory[count_address] = 1
 write_slot(0)
 assert(reader.read_party() == nil, "Removed slots invalidate their predecessors")
 
+local second_slot = slot_address + 100
+write_slot(12)
+for offset = 0, 99 do memory[second_slot + offset] = memory[slot_address + offset] end
+memory[second_slot + 0x13] = 2
+memory[0x030022C4] = 0x080C7D55
+memory[count_address] = 2
+local stored_party = assert(reader.read_party())
+assert(#stored_party == 1 and stored_party[1].slot == 2, "Use occupied slots while the PC is open")
+memory[count_address] = 0
+assert(#assert(reader.read_party()) == 1, "A count awaiting update must not hide an occupied slot")
+memory[second_slot + 0x13] = 3
+assert(reader.read_party() == nil, "An invalid occupied slot in the PC remains invalid")
+memory[second_slot + 0x13] = 2
+memory[0x030022C4] = 0
+assert(#assert(reader.read_party()) == 0, "Outside the PC the reader uses the declared count")
+
 print("Emerald party reader tests: OK")
