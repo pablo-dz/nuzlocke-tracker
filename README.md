@@ -65,3 +65,5 @@ Si el panel no carga, comprueba [el estado de la API](http://127.0.0.1:8770/heal
 El lector actualizado registró menos avisos de inventario interrumpido por combate en una prueba jugada en dos equipos. El tracker sigue avisando cuando pierde el seguimiento del inventario. [Resultados de las pruebas](docs/ROADMAP.md#comparación-del-lector-en-dos-equipos)
 
 Una prueba automática completó el combate contra Roxanne y recibió la Medalla Piedra. Otro jugador pudo ver en la sala la infracción de nivel anterior y la revisión con el nuevo límite. [Resultados de las pruebas](docs/ROADMAP.md#combate-completo-contra-roxanne)
+
+El tracker ahora reutiliza la lectura del PC cuando su contenido sigue idéntico. En una prueba con las 420 ranuras ocupadas, eso redujo el tiempo de CPU de mGBA alrededor de un 57 % mientras el inventario estaba quieto. [Mediciones de rendimiento](docs/ROADMAP.md#reutilización-del-pc-validado)
