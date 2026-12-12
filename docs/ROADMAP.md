@@ -1,6 +1,6 @@
 # Nuzlocke Tracker — roadmap y continuidad
 
-Último estado verificado en la terminal del propietario (12 de diciembre de 2026): `develop` y `origin/develop` en `b185f76`, PR #15 fusionada con el commit `3637eef` y las PR #13 y #14 en su ascendencia. La copia de trabajo de esta entrega se reconstruyó con el ZIP de `9688a3a` y los dos parches de 5.3; no incluye el historial real del repositorio. La auditoría anterior de la PR #12 queda como evidencia histórica.
+Último estado verificado en la terminal del propietario (12 de diciembre de 2026): `develop` y `origin/develop` en `92e92fd`, PR #16 fusionada con el commit `424f744` y la PR #15 en su historial. La copia de trabajo se reconstruyó con el ZIP de `9688a3a` y los cuatro parches de 5.3 y 5.4; no incluye el historial real del repositorio. La auditoría anterior de la PR #12 queda como evidencia histórica.
 
 ## Prioridades del producto
 
@@ -16,7 +16,7 @@ La automatización del gameplay solo sirve para reducir trabajo manual en prueba
 
 ## Próximo paso
 
-**5.4 — Conexión simplificada a salas.** Flujo principal validado por el propietario en macOS con una sala local y mGBA; 182 tests Python aprobados. Pendiente consolidar los cambios con autorización. Como siguiente entrega, priorizar la simplificación de la gestión de credenciales y evaluar por separado la configuración de reglas. No ampliar la automatización del gameplay.
+**5.5 — Gestión de credenciales.** Guardado y recuperación por partida y sala con `--room-link` validados en macOS y sala local; 189 tests Python aprobados. Pendiente consolidación autorizada y validación real en Windows. **Siguiente subfase propuesta: 5.6 — Simplificar la configuración de reglas**, tras consolidar 5.5. No ampliar la automatización del gameplay.
 
 ## Estado por fases
 
@@ -56,7 +56,8 @@ La automatización del gameplay solo sirve para reducir trabajo manual en prueba
 | 5.1 | Vista web de una sala existente | Validada en Chrome de escritorio y a ancho móvil con la API local |
 | 5.2 | Crear salas y gestionar participantes desde la interfaz | Creación, alta y acceso por enlace validados en Chrome |
 | 5.3 | Inicio simplificado del tracker | Validado con inicio y reanudación en mGBA real, 176 tests Python y 10 suites Lua (memoria simulada). PR #15 fusionada (`b185f76`) |
-| 5.4 | Conexión a salas mediante enlace de invitación | Flujo principal validado en macOS y sala local según el propietario; 182 tests Python aprobados. Commit y PR pendientes |
+| 5.4 | Conexión a salas mediante enlace de invitación | Flujo principal validado en macOS y sala local según el propietario; 182 tests Python aprobados. PR #16 fusionada (`92e92fd`) |
+| 5.5 | Recordar credenciales de sala | Validado con llavero real en macOS y autenticación en sala local; 189 tests Python. Windows y consolidación pendientes |
 | 6 | Validación de extremo a extremo del tracker | Oldale → Medalla Piedra y reanudación validados con reglas activas en mGBA headless y una sala local. Recorrido largo por LAN aplazado |
 
 ## Estado verificado del repositorio
@@ -825,3 +826,7 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 - 2026-12-12. Subfase 5.4: se reconstruyó la base de trabajo aplicando los dos parches de 5.3 al ZIP de `9688a3a`; coincidió con la copia previa y pasaron 176 tests Python (1,647 s). `--room-link` acepta el enlace del panel y, cuando falta la variable de entorno en una terminal interactiva, solicita el token sin eco. Se conserva el flujo anterior, la verificación TLS y los protocolos. Pasaron 182 tests Python (1,940 s), incluidos seis nuevos tests de enlaces, entrada de token, reanudación y errores. Los tests nuevos simulan el receptor, el worker y la entrada oculta; la conexión real con la nueva opción queda pendiente. Persisten tres advertencias SQLite preexistentes. No se tocaron los lectores Lua ni se ejecutó el replay largo.
 
 - 2026-12-12. Cierre técnico de 5.4: el propietario aplicó el parche en `feature/simplify-room-connection` sobre `develop` en `b185f76`. `python3 -m unittest discover -s tests -q`: 182 tests, 1,262 s, OK; `git diff --check` sin salida. La CLI rechazó un enlace que contenía barras invertidas literales; se corrigió la entrada. El propietario informó que completó con éxito la prueba de conexión mediante el enlace de una sala local en el puerto 8771, mGBA y el navegador. La pérdida del token requirió recuperación de la credencial y volver a autenticarse en el navegador; simplificar esta gestión queda pendiente. La comprobación de uso real se basa en su confirmación, sin logs finales del worker ni verificación independiente de los datos publicados. No se realizó una prueba real separada de reanudación con `--room-link` ni de HTTPS con esta nueva opción; la cobertura automatizada y la validación previa del transporte se conservan. No se requiere replay largo. README ya documenta el nuevo flujo. Commit, push y PR pendientes de autorización.
+- 2026-12-12. PR #16 fusionada en `develop` como `92e92fd`, con `424f744` en el historial. El propietario confirmó la sincronización de la rama y la eliminación de la rama de trabajo.
+- 2026-12-12. Subfase 5.5: se reconstruyó la base de 5.4 y pasaron 182 tests Python (1,784 s). Se incorporó `--remember-token` con dependencia optativa `keyring`, selección explícita del almacén nativo y aislamiento por origen, sala y partida local. No se guarda el token en SQLite ni en archivos del proyecto. Pasaron 189 tests Python (1,597 s), incluidos siete nuevos con almacén simulado; persisten tres advertencias SQLite preexistentes. Pendiente instalación optativa autorizada y prueba real de guardar, cerrar y recuperar el token en macOS. Windows no se ha probado. No se modificó el navegador ni se ejecutó el replay largo.
+
+- 2026-12-12. Cierre técnico de 5.5: el propietario confirmó PR #16 fusionada y ascendencia de `424f744` (`Ancestry OK`), creó `feature/remember-room-credentials` y aplicó el parche. `git diff --check` sin salida; 189 tests Python aprobados en 1,089 s. Homebrew rechazó la instalación global (PEP 668); se creó `.venv` con Python 3.14.3 y se instaló keyring 25.7.0. El tracker guardó la credencial en el llavero nativo, pero el receptor no pudo iniciar porque otro proceso ocupaba el puerto 8766. Tras detener ese proceso, se ejecutó `--resume` con `--room-link`, sin `--remember-token` y tras eliminar `NUZLOCKE_ROOM_TOKEN` del entorno. No solicitó el token; el receptor quedó escuchando y el worker informó `[SYNC] Room connected` en la sala local del puerto 8771. Esto valida guardado, recuperación y autenticación con la credencial recuperada, no una nueva lectura de mGBA ni publicación de inventario fresco. No se requiere replay largo. Windows, HTTPS con esta opción y reemplazo de una credencial revocada en almacén real quedan sin prueba manual separada. README actualizado con instalación en entorno virtual; los comandos de Windows no se ejecutaron. Commit, push y PR pendientes de autorización.

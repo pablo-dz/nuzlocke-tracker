@@ -13,6 +13,7 @@ from uuid import uuid4
 from apps.rooms.storage import RoomStore
 from apps.tracker.main import INVENTORY_PORT, main, parse_room_link
 from apps.tracker.room_client import DEFAULT_ROOM_URL, RetrySync, RoomClient, sync_loop
+from apps.tracker.room_credentials import ACCOUNT, credential_service
 from apps.tracker.room_sync import enroll_run, read_batch
 from apps.tracker.storage import TrackerStorage
 
@@ -23,6 +24,7 @@ class TrackerRoomClientTests(unittest.TestCase):
         self.path = self.directory / "tracker.sqlite3"
         self.room_id = str(uuid4())
         self.token = "A" * 43
+        self.enterContext(patch("apps.tracker.main.native_store", return_value=None))
 
     def test_start_and_resume_enable_worker_without_changing_local_receiver(self):
         url = "http://127.0.0.1:9999"
@@ -132,6 +134,127 @@ class TrackerRoomClientTests(unittest.TestCase):
             main()
         self.assertIn("Could not read a hidden token", errors.getvalue())
         self.assertFalse(self.path.exists())
+
+    def test_remember_and_reuse_room_token(self):
+        link = f"{DEFAULT_ROOM_URL}/dashboard?room={self.room_id}"
+        vault = MagicMock()
+        saved = {}
+        vault.set_password.side_effect = lambda service, account, token: saved.update({(service, account): token})
+        vault.get_password.side_effect = lambda service, account: saved.get((service, account))
+        output = StringIO()
+        with (patch.dict("os.environ", {"NUZLOCKE_ROOM_TOKEN": ""}),
+              patch("sys.stdin.isatty", return_value=True),
+              patch("apps.tracker.main.native_store", return_value=vault),
+              patch("apps.tracker.main.getpass.getpass", return_value=self.token) as prompt,
+              patch("apps.tracker.main.background_sync", return_value=nullcontext()) as sync,
+              patch("apps.tracker.main.serve"), redirect_stdout(output)):
+            for action, flags in (("--start", ["--remember-token"]), ("--resume", [])):
+                with patch("sys.argv", ["tracker", "--database", str(self.path), action, "save",
+                                        "--room-link", link, *flags]):
+                    main()
+        key = credential_service(DEFAULT_ROOM_URL, self.room_id, self.path, "save")
+        vault.set_password.assert_called_once_with(key, ACCOUNT, self.token)
+        vault.get_password.assert_called_once_with(key, ACCOUNT)
+        prompt.assert_called_once()
+        self.assertEqual(sync.call_args_list[0].args[:4], sync.call_args_list[1].args[:4])
+        self.assertEqual(sync.call_args.args[4].headers["Authorization"], f"Bearer {self.token}")
+        self.assertNotIn(self.token, output.getvalue())
+        self.assertNotIn(self.token.encode(), self.path.read_bytes())
+        self.assertNotIn(self.token, (self.path.parent / "connect-mgba.lua").read_text())
+
+    def test_remember_replaces_token_even_when_environment_is_set(self):
+        link = f"{DEFAULT_ROOM_URL}/dashboard?room={self.room_id}"
+        replacement = "B" * 43
+        vault = MagicMock()
+        with (patch.dict("os.environ", {"NUZLOCKE_ROOM_TOKEN": self.token}),
+              patch("sys.stdin.isatty", return_value=True),
+              patch("apps.tracker.main.native_store", return_value=vault),
+              patch("apps.tracker.main.getpass.getpass", return_value=replacement) as prompt,
+              patch("apps.tracker.main.background_sync", return_value=nullcontext()) as sync,
+              patch("apps.tracker.main.serve"), redirect_stdout(StringIO()),
+              patch("sys.argv", ["tracker", "--database", str(self.path), "--start", "save",
+                                 "--room-link", link, "--remember-token"])):
+            main()
+        prompt.assert_called_once()
+        vault.get_password.assert_not_called()
+        vault.set_password.assert_called_once_with(
+            credential_service(DEFAULT_ROOM_URL, self.room_id, self.path, "save"), ACCOUNT, replacement)
+        self.assertEqual(sync.call_args.args[4].headers["Authorization"], f"Bearer {replacement}")
+
+    def test_credential_scope_isolated_by_origin_room_database_and_run(self):
+        args = (DEFAULT_ROOM_URL, self.room_id, self.path, "save")
+        key = credential_service(*args)
+        self.assertEqual(key, credential_service(*args))
+        for index, replacement in enumerate(("https://other.example", str(uuid4()),
+                                              self.directory / "other.sqlite3", "other")):
+            other = list(args)
+            other[index] = replacement
+            self.assertNotEqual(key, credential_service(*other))
+
+    def test_remember_requires_native_vault_and_interactive_room_link(self):
+        link = f"{DEFAULT_ROOM_URL}/dashboard?room={self.room_id}"
+        for flags, interactive in ((["--room-link", link], True), (["--room-link", link], False),
+                                   (["--room", self.room_id], True)):
+            with (self.subTest(flags=flags, interactive=interactive),
+                  patch.dict("os.environ", {"NUZLOCKE_ROOM_TOKEN": ""}),
+                  patch("sys.stdin.isatty", return_value=interactive),
+                  patch("apps.tracker.main.getpass.getpass") as prompt, redirect_stderr(StringIO()),
+                  patch("sys.argv", ["tracker", "--database", str(self.path), "--start", "save",
+                                     *flags, "--remember-token"]), self.assertRaises(SystemExit)):
+                main()
+            prompt.assert_not_called()
+            self.assertFalse(self.path.exists())
+
+    def test_invalid_token_is_never_saved(self):
+        vault = MagicMock()
+        with (patch.dict("os.environ", {"NUZLOCKE_ROOM_TOKEN": ""}),
+              patch("sys.stdin.isatty", return_value=True),
+              patch("apps.tracker.main.native_store", return_value=vault),
+              patch("apps.tracker.main.getpass.getpass", return_value="invalid"),
+              redirect_stderr(StringIO()), self.assertRaises(SystemExit),
+              patch("sys.argv", ["tracker", "--database", str(self.path), "--start", "save",
+                                 "--room-link", f"{DEFAULT_ROOM_URL}/dashboard?room={self.room_id}",
+                                 "--remember-token"])):
+            main()
+        vault.set_password.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_vault_read_failure_falls_back_to_hidden_prompt(self):
+        vault = MagicMock()
+        vault.get_password.side_effect = RuntimeError("secret backend detail")
+        output = StringIO()
+        with (patch.dict("os.environ", {"NUZLOCKE_ROOM_TOKEN": ""}),
+              patch("sys.stdin.isatty", return_value=True),
+              patch("apps.tracker.main.native_store", return_value=vault),
+              patch("apps.tracker.main.getpass.getpass", return_value=self.token) as prompt,
+              patch("apps.tracker.main.background_sync", return_value=nullcontext()) as sync,
+              patch("apps.tracker.main.serve"), redirect_stdout(output),
+              patch("sys.argv", ["tracker", "--database", str(self.path), "--start", "save",
+                                 "--room-link", f"{DEFAULT_ROOM_URL}/dashboard?room={self.room_id}"])):
+            main()
+        prompt.assert_called_once()
+        vault.set_password.assert_not_called()
+        self.assertIn("Saved credential unavailable", output.getvalue())
+        self.assertNotIn("secret backend detail", output.getvalue())
+        self.assertEqual(sync.call_args.args[4].headers["Authorization"], f"Bearer {self.token}")
+
+    def test_vault_write_failure_does_not_prevent_tracking(self):
+        vault = MagicMock()
+        vault.set_password.side_effect = RuntimeError("secret backend detail")
+        output = StringIO()
+        with (patch.dict("os.environ", {"NUZLOCKE_ROOM_TOKEN": ""}),
+              patch("sys.stdin.isatty", return_value=True),
+              patch("apps.tracker.main.native_store", return_value=vault),
+              patch("apps.tracker.main.getpass.getpass", return_value=self.token),
+              patch("apps.tracker.main.background_sync", return_value=nullcontext()),
+              patch("apps.tracker.main.serve") as serve, redirect_stdout(output),
+              patch("sys.argv", ["tracker", "--database", str(self.path), "--start", "save",
+                                 "--room-link", f"{DEFAULT_ROOM_URL}/dashboard?room={self.room_id}",
+                                 "--remember-token"])):
+            main()
+        serve.assert_called_once()
+        self.assertIn("Could not save the credential", output.getvalue())
+        self.assertNotIn("secret backend detail", output.getvalue())
 
     def test_truncated_confirmation_is_retryable(self):
         client = RoomClient(DEFAULT_ROOM_URL, self.room_id, self.token)
