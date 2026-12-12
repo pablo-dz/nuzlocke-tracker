@@ -6,7 +6,7 @@ La prioridad es completar el tracker automático, primero en local y luego en sa
 
 ## Próximo paso
 
-Entregar para revisión el bloque del PC y de las liberaciones consolidado en la rama local `test/emerald-pc-box-move`. La publicación está pendiente de autorización. Después, retomar el recorrido normal de Emerald con reglas activas en una sala de dos equipos, según el criterio de la fase 6.
+Revisar la entrega local de Wally y del recorrido con reanudación en `fix/emerald-wally-inventory`. La rama parte del commit publicado del PC `640a4e4`. La referencia local de `origin/develop` sigue en `74df28e`. Antes de dirigir una PR a `develop`, comprobar que la entrega del PC forma parte de su ascendencia. El recorrido prolongado con dos equipos por LAN queda aplazado. [PR #13](https://github.com/pablo-dz/nuzlocke-tracker/pull/13)
 
 ## Estado por fases
 
@@ -45,7 +45,7 @@ Entregar para revisión el bloque del PC y de las liberaciones consolidado en la
 | 5 | Interfaz del tracker y experiencia multijugador | En curso |
 | 5.1 | Vista web de una sala existente | Validada en Chrome de escritorio y a ancho móvil con la API local |
 | 5.2 | Crear salas y gestionar participantes desde la interfaz | Creación, alta y acceso por enlace validados en Chrome |
-| 6 | Validación de extremo a extremo del tracker | Capturas, recuperación y reapertura validadas en dos equipos. Primer gimnasio y cambio de límite validados en headless. Pendiente el recorrido normal con reglas activas en la LAN |
+| 6 | Validación de extremo a extremo del tracker | Oldale → Medalla Piedra y reanudación validados con reglas activas en mGBA headless y una sala local. Recorrido largo por LAN aplazado |
 
 ## Estado verificado del repositorio
 
@@ -175,7 +175,7 @@ La referencia `include/constants/battle.h` define los siguientes valores. En Lua
 | `4` | Huida del jugador o determinados objetos. Una huida fallida sigue dentro del combate | Real para huida salvaje. Fuente para fallo de huida y objetos |
 | `5` | Teleport del jugador. La interrupción de una repetición también utiliza este valor | Fuente y Lua sintético. Faltan fixtures de Teleport y repetición |
 | `6` | El rival huye mediante su acción de escape | Fuente y Lua sintético. Faltan encuentros que permitan observarlo |
-| `7` | Captura con entrega al equipo o al PC. El tutorial de Wally escribe el mismo valor por su propio camino de script | Real para captura directa, tras un fallo y con envío al PC. Tutorial revisado en fuente |
+| `7` | Captura con entrega al equipo o al PC. El tutorial de Wally escribe el mismo valor por su propio camino de script | Observado en captura directa, tras un fallo, con envío al PC y durante el tutorial nativo de Wally |
 | `8` | El último lanzamiento Safari falla y quedan cero Balls de Safari | Fuente y Lua sintético. Falta un fixture de Safari |
 | `9` | En Frontier y Trainer Hill el camino de huida puede reasignar `4` a abandono | Fuente y Lua sintético. Faltan fixtures de esas instalaciones |
 | `10` | Teleport del rival | Fuente y Lua sintético. Falta un encuentro con Teleport del rival |
@@ -688,6 +688,60 @@ En `test/emerald-pc-box-move`, basada en el merge `74df28e`, volvieron a pasar l
 
 Tres muestras de 2.400 frames con 420 Pokémon en el PC dieron medianas de CPU de mGBA de 0,83 s en reposo y 0,92 s con cuatro cambios de PS. El RSS mediano fue de 29,05 y 29,53 MiB, respectivamente. Los dos perfiles conservaron 81 escaneos, cero lecturas inválidas y los mismos bytes de inventario de la medición anterior. Este benchmark usa el puente en su configuración predeterminada, con el envío experimental de liberaciones desactivado. La medición aislada con la opción habilitada sigue pendiente.
 
+### Recorrido continuo de Oldale a Petalburg
+
+`python3 scripts/run_mgba_experiment.py oldale-petalburg --check-bridge` usa la copia privada de Oldale con Torchic de nivel 8. Una vez iniciado, el replay usa únicamente entradas del mando. Cruza Ruta 102, gana tres combates de entrenador, captura un Poochyena de nivel 4 en hierba y llega a Petalburg en el frame relativo 17.925. Torchic llega al nivel 10 y la partida sigue sin medallas.
+
+SQLite conservó el primer cruce del límite de prueba, nivel 8 → 9, y la primera captura válida de Ruta 102 en la misma sesión. Ruta 101 quedó sin observar. Muerte permanente, excepción shiny y duplicados por familia estaban habilitados. El recorrido dejó una captura ordinaria válida y careció de desmayos observados. Otro miembro de una sala HTTP temporal consultó los dos Pokémon y vinculó el hallazgo de nivel con el hecho original del historial. La prueba valida ese tramo inicial, previo al tutorial de Wally y a la primera medalla.
+
+El puente registró dos intervalos breves de lectura inválida por checksum durante combates de entrenador y recuperó el inventario. La captura y el cruce de nivel conservaron evidencia válida. El recorrido completo de prueba usó 19.200 frames, 35 snapshots aceptados y 83.751 bytes JSON de aplicación. Tardó 6,95 s de pared con mGBA, TCP, SQLite y una sala en loopback. El control de 15.000 frames falló al faltar la captura y la llegada. Pasaron 172 pruebas Python y nueve suites por versión de Lua.
+
+### Tutorial de Wally y salida hacia Ruta 104
+
+`python3 scripts/run_mgba_experiment.py petalburg-wally --check-bridge` extiende el mismo replay desde Oldale. El jugador habla con Norman, acompaña a Wally, vuelve al gimnasio y entra en Ruta 104 en el frame 31.078. Emerald informó resultado `7` con flags `0x204` en el tutorial. SQLite conservó el resultado como encuentro sin captura atribuida y preservó la primera captura válida de Ruta 102. Las oportunidades configuradas para Petalburg y Ruta 104 siguieron sin observarse.
+
+El primer ensayo detectó que Emerald sustituye temporalmente a Torchic por el Zigzagoon de Wally antes de que el combate empiece. El puente llegó a guardar esa identidad temporal y una falsa recuperación de PS. Con el ajuste, el lector detecta la fase del guion que usa el equipo temporal y el puente marca `inventory_invalid` con razón `wally_tutorial`. El inventario se reanuda después de tres frames consecutivos con el puntero y el estado de historia estables fuera del tutorial. El receptor conserva la evidencia del combate y descarta la comparación entre inventarios durante la pausa.
+
+Tras el ajuste, SQLite y la sala conservaron las seis identidades de la partida y la infracción original de nivel. El replay aceptó 36 snapshots y 87.589 bytes JSON de aplicación. En el ensayo inicial se habían aceptado 40 snapshots y 98.119 bytes, con el equipo temporal incluido. Las cifras describen este fixture local. Los casos simulados cubrieron cambios de puntero, saltos, retrocesos y adjuntar el lector durante el tutorial. El control de 29.000 frames observó la captura de Wally y falló al faltar la llegada a Ruta 104.
+
+El replay completo tardó 11,51 s de pared con mGBA, TCP, SQLite y HTTP en loopback. Pasaron 172 pruebas Python, diez suites en cada versión de Lua, los 11 replays de combate y las regresiones de Oldale a Petalburg, captura al PC y Roxanne con el puente.
+
+### Ruta 104 y Bosque Petalia
+
+`python3 scripts/run_mgba_experiment.py petalburg-woods --check-bridge` prolonga el replay de Wally sin cargar otro savestate. El jugador entra al Bosque Petalia en el frame 34.368, derrota al recluta del Equipo Aqua y vuelve a Ruta 104 por la salida norte en el frame 48.627. Torchic termina en nivel 11 y Poochyena permanece en el equipo.
+
+| Zona | Evidencia en la misma sesión |
+|---|---|
+| Ruta 102 | Se conserva la captura válida del Poochyena de nivel 4 |
+| Ruta 104 | Marill fue el primer encuentro salvaje. La victoria sin captura dejó la oportunidad como `failed` |
+| Bosque Petalia | Silcoon fue el primer encuentro y la oportunidad quedó como `failed`. Un Poochyena posterior produjo una exención por duplicados vinculada a la captura de Ruta 102 |
+
+SQLite conservó las referencias independientes a los primeros encuentros de cada zona. Un invitado consultó por HTTP los cuatro combates posteriores a Wally, el vínculo de la exención con la captura original y la infracción previa de nivel. El replay de 50.000 frames tardó 18,66 s de pared en loopback y aceptó 63 snapshots, con 165.943 bytes JSON de aplicación. La medición abarca mGBA, TCP, SQLite y la verificación de sala.
+
+El puente recuperó el inventario tras cuatro intervalos de lectura inválida dentro de combates. El control truncado a 45.000 frames falló al faltar la salida del bosque. Pasaron 172 pruebas Python, diez suites por versión de Lua y las regresiones con el puente de Oldale a Petalburg, el tutorial de Wally y la captura duplicada.
+
+### Recorrido continuo de Oldale a la Medalla Piedra
+
+`python3 scripts/run_mgba_experiment.py oldale-roxanne --check-bridge` extiende el mismo recorrido hasta el primer gimnasio. Tras cargar la copia privada de Oldale, usa solo el mando para llegar a Rustboro, curarse, entrenar en Ruta 116, evolucionar al Torchic original y vencer a Roxanne. Emerald entrega la Medalla Piedra y la MT39. El Poochyena capturado originalmente al nivel 4 termina en nivel 5 y Combusken termina en nivel 17.
+
+SQLite y el invitado de la sala temporal conservan la captura de Ruta 102, las oportunidades independientes de Ruta 104 y el Bosque Petalia y la exención por duplicados vinculada a la captura. La infracción por subir del nivel 8 al 9 sigue asociada a la etapa sin medallas. Después de la victoria, la máscara cambia de `0` a `1` y observar al mismo Pokémon en nivel 17 contra el límite de prueba 10 genera una revisión. Las reglas de captura de este replay se verifican en las zonas configuradas hasta el bosque. Ruta 116 se usa para entrenar.
+
+En la ejecución de verificación, el juego completó la entrega en el frame relativo 170.193. El replay de 185.000 frames tardó 70,64 s de pared, con mGBA, TCP, SQLite y HTTP en loopback. El puente aceptó 307 snapshots y registró 880.310 bytes JSON de aplicación. El invitado consultó las tres páginas del diario y confirmó los mismos 157 hechos que devolvió SQLite. Estas cifras corresponden al fixture local.
+
+El puente registró 42 intervalos de inventario inválido dentro de combates y uno 98 frames antes del inicio observado de un encuentro de entrenamiento. El inventario se recuperó. La pausa explícita de Wally se verificó por separado. Queda pendiente atribuir la causa del intervalo previo al combate.
+
+Pasaron 172 pruebas Python, diez suites en cada versión de Lua (5.4.7 y 5.5.1), los once replays de `battle-suite` y las regresiones `petalburg-woods` y `roxanne-gym` con el puente. El control truncado a 50.000 frames falló al faltar la entrega.
+
+### Reanudación después de la Medalla Piedra
+
+`python3 scripts/run_mgba_experiment.py oldale-roxanne-resume --check-bridge` guardó un savestate temporal generado por el recorrido y lo cargó en un segundo proceso de mGBA 0.10.5. El receptor reabrió la base de la misma partida. Antes de conectar, la medalla guardada constaba como última observación. Tras conectar, el tracker volvió a observarla como línea base de una sesión nueva.
+
+El invitado de la misma sala comprobó que las seis identidades y ubicaciones seguían iguales y que los primeros 159 hechos se conservaban en orden con sus referencias. El cursor avanzó a 163 con cuatro hechos nuevos: inicialización de inventario, inicio de contexto, observación de la medalla y cierre de conexión. La captura y la exención por duplicados conservaron su evidencia original. El nivel 17 en la etapa con límite 10 generó una revisión de la nueva sesión, y la infracción del nivel 8 al 9 siguió referenciando la sesión anterior.
+
+El ensayo tardó 73,62 s de pared, incluido el recorrido completo, la reapertura, TCP, SQLite y la sala en loopback. La sesión reanudada observó 600 frames, aceptó dos snapshots y registró 5.635 bytes JSON de aplicación. Pasaron 172 pruebas Python, diez suites por versión de Lua, los once replays de combate y la regresión `badge-progression --check-bridge`. El control truncado a 50.000 frames falló antes de producir el savestate. Queda pendiente la validación prolongada en LAN.
+
+La revisión de entrega aplicó el parche en una copia limpia de `640a4e4`. Volvieron a pasar 172 pruebas Python, diez suites por versión de Lua y los once replays de combate. La regresión de liberaciones del PC pasó en 2,67 s y la reapertura del recorrido en 73,66 s. En esta repetición, el cursor pasó de 157 a 161 y se conservaron los 157 hechos originales.
+
 ## Criterio de cierre del tracker
 
 El tracker debe permitir que los jugadores completen una partida compatible con seguimiento automático del inventario, las capturas y el progreso. Deben poder configurar las reglas, consultar las infracciones y los casos indeterminados, y retomar la sesión tras un corte. En salas, el progreso de cada jugador debe mantenerse separado y sincronizarse en vivo. Estas capacidades se validarán de extremo a extremo en una partida real.
@@ -743,3 +797,8 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 - 2026-12-12. Transporte optativo de liberaciones verificado por TCP, incluida la recarga de savestate en el mismo frame con notificación explícita. Persistencia pendiente.
 - 2026-12-12. Liberaciones observadas guardadas en SQLite y consultables con `--inspect`. Verificadas la migración v9, la retransmisión, el rebobinado y la reapertura de la partida.
 - 2026-12-12. Liberaciones publicadas en salas. Verificadas la recuperación de una liberación grabada durante una caída del servicio y la vista de invitado en Chrome.
+- 2026-12-12. Validado el recorrido continuo de Oldale a Petalburg en una sola sesión, con victoria de entrenador, nivel, captura y verificación por otro miembro de sala.
+- 2026-12-12. El recorrido continuo llegó a Ruta 104 después del tutorial de Wally. Se verificó la separación entre el resultado de Wally, el inventario y las reglas del jugador.
+- 2026-12-12. Bosque Petalia cruzado con el mismo equipo e historial. Verificadas dos oportunidades independientes y una exención de duplicados vinculada a Ruta 102.
+- 2026-12-12. Recorrido continuo desde Oldale hasta la Medalla Piedra con el equipo original. SQLite y la sala preservaron la captura, la exención de duplicados y la infracción de nivel al cambiar de etapa.
+- 2026-12-12. Reapertura del recorrido tras la Medalla Piedra validada en mGBA, SQLite y una sala temporal. El cursor pasó de 159 a 163 conservando las referencias de la sesión original.

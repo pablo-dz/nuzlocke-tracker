@@ -2,6 +2,7 @@
 local encounter = require("games.emerald.encounter")
 local capture = require("games.emerald.capture")
 local progress = require("games.emerald.progress")
+local wally = require("games.emerald.wally")
 
 local SAVE_BLOCK_2_PTR = 0x03005D90
 local TRAINER_ID = 0x0A
@@ -21,6 +22,7 @@ local M = {}
 function M.new(core, send, release_evidence)
     local reader = encounter.new(core)
     local progress_reader = progress.new(core)
+    local tutorial = wally.new(core)
     local release_reader = release_evidence and require("games.emerald.release").new(core)
     local reconciler, player_ot = capture.new(nil), nil
     local sequence = 0
@@ -84,7 +86,7 @@ function M.new(core, send, release_evidence)
         if sample and not sample.active then progress_update = progress_reader.update(at) end
         -- Establish or invalidate the stage before observing a level in this frame.
         if progress_update ~= nil then publish_state(sample, at, progress_update) end
-        local inventory = sample_inventory(gap, type(progress_update) == "table")
+        local inventory = sample_inventory(gap, type(progress_update) == "table", tutorial.update(at))
         local result = reconciler.update(at, sample, inventory, first, second)
         if result then emit("encounter_result", result) end
         if release_reader then
@@ -94,10 +96,10 @@ function M.new(core, send, release_evidence)
         if progress_update == nil then publish_state(sample, at) end
     end
 
-    function bridge.inventory_invalid()
+    function bridge.inventory_invalid(reason)
         -- Battle observation continues; only the physical inventory stream lost continuity.
         if release_reader then release_reader.interrupt() end
-        emit("inventory_invalid", {frame = core:currentFrame()})
+        emit("inventory_invalid", {frame = core:currentFrame(), reason = reason})
     end
 
     return bridge

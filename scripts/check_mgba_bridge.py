@@ -28,6 +28,11 @@ from apps.rooms.storage import RoomStore
 
 
 EXPECTED = {
+    "oldale-petalburg": None,
+    "petalburg-wally": None,
+    "petalburg-woods": None,
+    "oldale-roxanne": None,
+    "oldale-roxanne-resume": None,
     "wild-capture": ("confirmed", "party"),
     "wild-capture-shiny-bonus": ("confirmed", "party"),
     "wild-capture-retry": ("confirmed", "party"),
@@ -64,6 +69,10 @@ EXPECTED = {
     "natural-level-crossing": ("not_capture", None),
     "rules-progression": ("not_capture", None),
 }
+
+PETALBURG_SCENARIOS = {"oldale-petalburg", "petalburg-wally", "petalburg-woods", "oldale-roxanne"}
+WOODS_SCENARIOS = {"petalburg-woods", "oldale-roxanne"}
+WOODS_ENCOUNTERS = [(19, "wild"), (0x180B, "wild"), (0x180B, "trainer"), (0x180B, "wild")]
 
 PC_FINAL_LOCATIONS = {
     "pc-transfer": {"type": "party", "slot": 2},
@@ -134,14 +143,29 @@ def receive_connection(listener, storage, timeout):
         handle_inventory_connection(connection, storage)
 
 
+def configure_petalburg_rules(storage, *, stone_cap=False):
+    zones = parse_capture_zones({
+        "schema_version": 1, "game_code": "BPEE",
+        "zones": [{"id": "route-101", "maps": [16]}, {"id": "route-102", "maps": [17]},
+                  {"id": "petalburg", "maps": [0]}, {"id": "route-104", "maps": [19]},
+                  {"id": "petalburg-woods", "maps": [0x180B]}],
+    }, "BPEE")
+    caps = {(0, False): 8}
+    if stone_cap:
+        caps[(1, False)] = 10
+    storage.configure_rules(capture_zones=(zones, True, True), permadeath=True, level_caps=caps)
+
+
 def receive(listener, database, timeout, scenario):
     if scenario in {RESUME_SCENARIO, "pc-release-party-resume"}:
         receive_with_room_outage(listener, database, timeout, scenario)
         return
-    if scenario == "badge-progression":
-        receive_badge_progression(listener, database, timeout)
+    if scenario in {"badge-progression", "oldale-roxanne-resume"}:
+        receive_badge_progression(listener, database, timeout, scenario)
         return
     with closing(TrackerStorage(database, "headless-context", "BPEE")) as storage:
+        if scenario in PETALBURG_SCENARIOS:
+            configure_petalburg_rules(storage, stone_cap=scenario == "oldale-roxanne")
         if scenario == "wild-defeat":
             storage.enable_permadeath()
         if scenario in ("level-cap-crossing", "natural-level-crossing"):
@@ -160,8 +184,8 @@ def receive(listener, database, timeout, scenario):
         receive_connection(listener, storage, timeout)
 
 
-def verify(database, scenario):
-    if scenario == "badge-progression":
+def verify(database, scenario, *, check_room=True):
+    if scenario in {"badge-progression", "oldale-roxanne-resume"}:
         # The receiver checks the local and remote history at each replay boundary.
         return
     with closing(TrackerStorage(database, "headless-context", "BPEE")) as storage:
@@ -180,6 +204,8 @@ def verify(database, scenario):
         expected = EXPECTED[scenario]
         if scenario == "badge-progress":
             check_badge_progress(storage, events, losses, encounters)
+        elif scenario in PETALBURG_SCENARIOS:
+            check_petalburg_run(storage, events, losses, encounters, scenario)
         elif scenario in PC_FINAL_LOCATIONS:
             assert not encounters
             assert all(kind != "inventory_invalid" for kind, _, _ in events), events
@@ -276,6 +302,15 @@ def verify(database, scenario):
                   f"[{identity}] | Level {opponent['level']}")
     if scenario == "badge-progress":
         check_cli(database, "--inspect", "Saved progress at ", "Badges: 0/8 (mask 0x00) | League cleared: no")
+    if scenario in PETALBURG_SCENARIOS:
+        level = 5 if scenario == "oldale-roxanne" else 4
+        check_cli(database, "--inspect", "party slot 2 | Poochyena ", f"Level {level}")
+        check_cli(database, "--review", "VIOLATION | Level cap", "Level 8 -> 9 crossed cap 8")
+    if scenario in WOODS_SCENARIOS:
+        check_cli(database, "--review", "EXEMPT | Capture | petalburg-woods", "Family #286 credit:")
+    if scenario == "oldale-roxanne":
+        check_cli(database, "--inspect", "party slot 1 | Combusken ", "Level ")
+        check_cli(database, "--inspect", "Saved progress at ", "Badges: 1/8 (mask 0x01) | League cleared: no")
     if scenario == "pc-transfer":
         check_cli(database, "--inspect", "party slot 2 | Torchic ", f"[{identity}] | Level 8")
     if scenario == "pc-box-move":
@@ -297,10 +332,19 @@ def verify(database, scenario):
     }
     if scenario in review:
         check_cli(database, "--review", *review[scenario])
-    if (scenario in SHARED_RULES or scenario in PC_FINAL_LOCATIONS or scenario in PARTY_RELEASE_GAPS
-            or scenario in {"roxanne-gym", "wild-capture-to-pc"}):
+    if check_room and (scenario in SHARED_RULES or scenario in PC_FINAL_LOCATIONS or scenario in PARTY_RELEASE_GAPS
+                       or scenario in PETALBURG_SCENARIOS or scenario in {"roxanne-gym", "wild-capture-to-pc"}):
         verify_shared_view(database, scenario)
     print(f"TCP + SQLite verified for {scenario} ({len(events)} durable context events)", flush=True)
+
+
+def read_all_facts(read_page, *, after=0):
+    facts = []
+    while page := read_page(after):
+        assert page[0]["position"] > after, page
+        facts.extend(page)
+        after = page[-1]["position"]
+    return facts
 
 
 def verify_shared_view(database, scenario):
@@ -312,7 +356,7 @@ def verify_shared_view(database, scenario):
         observer = rooms.provision_player(observer_id)
     with closing(TrackerStorage(database, "headless-context", "BPEE")) as storage:
         source_id = enroll_run(storage)
-        journal = read_batch(storage, 0)["facts"]
+        journal = read_all_facts(lambda after: read_batch(storage, after)["facts"])
         released = check_party_release(storage) if scenario in PARTY_RELEASE_GAPS else None
         cursor = journal[-1]["position"]
         _, expected_view = read_room_view(storage, cursor, None)
@@ -326,13 +370,17 @@ def verify_shared_view(database, scenario):
                 wait_for_room_cursor(room_db, room_id, player_id, cursor, require_view=True)
                 projection = room_request(port, observer, "GET", f"{path}/view?player_id={player_id}&include_releases=1")
                 view = projection["observation"]
-                facts = room_request(port, observer, "GET", f"{path}/facts?player_id={player_id}")["facts"]
+                facts = read_all_facts(lambda after: room_request(
+                    port, observer, "GET", f"{path}/facts?player_id={player_id}&after={after}")["facts"])
     assert view == expected_view and facts == journal
     release_facts = [fact for fact in facts if fact["kind"] == "pokemon_released"]
     assert projection["releases"] == {"items": release_facts[::-1], "has_more": False}
     if scenario in RELEASE_SOURCES:
         assert release_facts and all(fact["payload"]["source"] == RELEASE_SOURCES[scenario] for fact in release_facts)
         print(f"Room observer verified {len(release_facts)} shared release observation(s)", flush=True)
+    if scenario in PETALBURG_SCENARIOS:
+        check_petalburg_room(view, facts, scenario)
+        return
     if released is not None:
         inventory = view["inventory"]
         assert inventory["unknown_count"] == 1, inventory
@@ -427,6 +475,171 @@ def check_pc_inventory(storage, final_slot):
     return identity
 
 
+def check_petalburg_run(storage, events, losses, encounters, scenario):
+    tutorial = scenario != "oldale-petalburg"
+    woods = scenario in WOODS_SCENARIOS
+    roxanne = scenario == "oldale-roxanne"
+    assert losses == {"transport_closed"}, losses
+    assert storage.db.execute("SELECT COUNT(*) FROM sessions WHERE run_id=?", (storage.run_id,)).fetchone() == (1,)
+    expected_count = 5 if tutorial else 4
+    if woods:
+        expected_count += len(WOODS_ENCOUNTERS)
+    if roxanne:
+        assert len(encounters) > expected_count, encounters
+        for identity, data in encounters[expected_count:]:
+            assert identity is None and data["capture_status"] == "not_capture", data
+            assert not data["battle"]["partial"] and data["battle"]["outcome"] in {1, 10}, data
+    else:
+        assert len(encounters) == expected_count, encounters
+    for identity, data in encounters[:3]:
+        battle = data["battle"]
+        assert identity is None and data["capture_status"] == "not_capture", data
+        assert battle["outcome"] == 1 and not battle["partial"], battle
+        assert (battle["encounter"]["battle_type"], battle["encounter"]["map_id"]) == ("trainer", 17), battle
+    battle_windows = [(data["battle"]["first_frame"], data["battle"]["frame"]) for _, data in encounters
+                      if data["capture_status"] == "not_capture"]
+    invalid_frames = [data["frame"] for kind, _, data in events
+                      if kind == "inventory_invalid" and "reason" not in data]
+    outside_battles = [frame for frame in invalid_frames
+                       if not any(begin <= frame <= end for begin, end in battle_windows)]
+    if roxanne:
+        training_starts = [data["battle"]["first_frame"] for _, data in encounters[expected_count:]
+                           if data["battle"]["encounter"].get("map_id") == 31]
+        # The fixture can expose an invalid slot before the battle flag is set.
+        assert all(any(0 < start - frame <= 120 for start in training_starts)
+                   for frame in outside_battles), outside_battles
+    else:
+        assert not outside_battles, outside_battles
+    identity, capture = encounters[3]
+    battle = capture["battle"]
+    assert capture["capture_status"] == "confirmed" and battle["outcome"] == 7 and not battle["partial"], capture
+    assert (battle["encounter"]["battle_type"], battle["encounter"]["map_id"]) == ("wild", 17), battle
+    assert capture["location"] == {"type": "party", "slot": 2}, capture
+
+    opportunities = storage.get_capture_opportunities()
+    for zone in ("route-101", "petalburg"):
+        assert opportunities[zone]["status"] == "unobserved", opportunities
+    if woods:
+        check_woods_encounters(encounters[5:expected_count])
+        for zone, map_id in (("route-104", 19), ("petalburg-woods", 0x180B)):
+            opportunity = opportunities[zone]
+            assert (opportunity["status"], opportunity["pokemon_id"]) == ("failed", None), opportunities
+            sequence, payload = storage.db.execute("""SELECT sequence,payload FROM context_events
+                WHERE session_id=? AND sequence=? AND type='encounter_result'""",
+                (opportunity["session_id"], opportunity["sequence"])).fetchone()
+            recorded = json.loads(payload)
+            first = next(data for _, data in encounters[5:] if data["battle"]["encounter"]["map_id"] == map_id
+                         and data["battle"]["encounter"]["battle_type"] == "wild")
+            assert recorded == first and sequence > opportunities["route-102"]["sequence"], opportunity
+        print("Route 104 and Petalburg Woods retained separate first encounter evidence", flush=True)
+    else:
+        for zone in ("route-104", "petalburg-woods"):
+            assert opportunities[zone]["status"] == "unobserved", opportunities
+    opportunity = opportunities["route-102"]
+    assert (opportunity["status"], opportunity["pokemon_id"]) == ("captured", identity)
+    source = storage.db.execute("SELECT type,pokemon_id FROM context_events WHERE session_id=? AND sequence=?",
+                                (opportunity["session_id"], opportunity["sequence"])).fetchone()
+    assert source == ("encounter_result", identity)
+    decisions = storage.get_capture_decisions()
+    if woods:
+        assert len(decisions) == 1, decisions
+        decision = decisions[0]
+        check_woods_duplicate(decision, opportunity["session_id"], opportunity["sequence"])
+        source = storage.db.execute("""SELECT payload FROM context_events
+            WHERE session_id=? AND sequence=? AND type='encounter_result'""",
+            (decision["session_id"], decision["sequence"])).fetchone()
+        assert source is not None and json.loads(source[0]) == encounters[expected_count - 1][1], decision
+    else:
+        assert not decisions, decisions
+    assert storage.db.execute("SELECT COUNT(*) FROM permadeath_deaths").fetchone() == (0,)
+    progress = storage.get_progress()
+    assert (progress["badge_mask"], progress["league_cleared"]) == (int(roxanne), False)
+    if tutorial:
+        wally_battle = check_wally_result(*encounters[4])
+        suspended, = (data for kind, _, data in events
+                      if kind == "inventory_invalid" and data.get("reason") == "wally_tutorial")
+        assert battle["frame"] < suspended["frame"] < wally_battle["first_frame"], suspended
+        inventory = storage.get_inventory()
+        assert len(inventory) == 6 and all(item["location"]["type"] != "unknown" for item in inventory), inventory
+    check_level_cap(storage, expected_findings=2 if roxanne else 1)
+    print("Route 102 first capture and pre-badge level cap verified in one saved session. "
+          f"Inventory interruptions during battles: {len(invalid_frames) - len(outside_battles)}, "
+          f"before training battles: {len(outside_battles)}", flush=True)
+
+
+def check_wally_result(identity, result):
+    battle = result["battle"]
+    assert identity is None and result["capture_status"] == "unresolved", result
+    assert (battle["outcome"], battle["flags"], battle["encounter"]["status"]) == (7, 0x204, "unsupported"), battle
+    return battle
+
+
+def check_woods_encounters(encounters):
+    assert len(encounters) == len(WOODS_ENCOUNTERS), encounters
+    for (identity, result), expected in zip(encounters, WOODS_ENCOUNTERS):
+        battle = result["battle"]
+        assert identity is None and result["capture_status"] == "not_capture", result
+        assert (battle["encounter"]["map_id"], battle["encounter"]["battle_type"]) == expected, battle
+        assert battle["outcome"] == 1 and not battle["partial"], battle
+
+
+def check_woods_duplicate(decision, session, sequence):
+    assert (decision["zone_id"], decision["status"], decision["reason"]) == (
+        "petalburg-woods", "exempt", "duplicate_encounter"), decision
+    assert (decision["family_id"], decision["family_capture_session_id"], decision["family_capture_sequence"]) == (
+        286, session, sequence), decision
+    assert decision["session_id"] == session and decision["sequence"] > sequence, decision
+
+
+def check_petalburg_room(view, facts, scenario):
+    roxanne = scenario == "oldale-roxanne"
+    findings = view["review"]["level_caps"]["items"]
+    finding, = (item for item in findings if item["status"] == "violation")
+    assert (finding["status"], finding["cap"], finding["level"]) == ("violation", 8, 9), finding
+    source, = (fact for fact in facts if fact["event_id"] == finding["level_event_id"])
+    assert (source["kind"], source["pokemon_id"], source["session_id"], source["sequence"]) == (
+        "POKEMON_LEVEL_CHANGED", finding["pokemon_id"], finding["session_id"], finding["inventory_sequence"])
+    capture, = (fact for fact in facts if fact["kind"] == "encounter_result"
+                and fact["payload"]["capture_status"] == "confirmed")
+    assert capture["session_id"] == source["session_id"] == view["inventory"]["session_id"]
+    assert source["position"] < capture["position"]
+    assert capture["payload"]["battle"]["encounter"]["map_id"] == 17
+    party = [item for item in view["inventory"]["items"] if item["location"] == "party"]
+    lead, caught = party
+    assert (lead["slot"], lead["pokemon_id"]) == (1, finding["pokemon_id"]), party
+    assert (caught["slot"], caught["species"], caught["level"], caught["pokemon_id"]) == (
+        2, 286, 5 if roxanne else 4, capture["pokemon_id"]), party
+    if roxanne:
+        assert lead["species"] == 281 and lead["level"] >= 16, lead
+        evolution, = (fact for fact in facts if fact["kind"] == "POKEMON_SPECIES_CHANGED"
+                      and fact["pokemon_id"] == lead["pokemon_id"])
+        assert evolution["payload"]["data"] == {"before": 280, "after": 281}, evolution
+        check_roxanne_progression(view, facts, level=lead["level"])
+    else:
+        assert (lead["species"], lead["level"]) == (280, 11 if scenario in WOODS_SCENARIOS else 10), lead
+        assert view["progress"]["badge_mask"] == 0
+    if scenario != "oldale-petalburg":
+        wally, = (fact for fact in facts if fact["kind"] == "encounter_result"
+                  and fact["payload"]["battle"]["flags"] == 0x204)
+        check_wally_result(wally["pokemon_id"], wally["payload"])
+        assert wally["session_id"] == capture["session_id"] and wally["position"] > capture["position"]
+        suspension, = (fact for fact in facts if fact["kind"] == "inventory_invalid"
+                        and fact["payload"].get("reason") == "wally_tutorial")
+        assert capture["position"] < suspension["position"] < wally["position"]
+        assert suspension["session_id"] == wally["session_id"] and view["inventory"]["unknown_count"] == 0
+        print("Room observer verified Wally's tutorial separately from the player's capture", flush=True)
+        if scenario in WOODS_SCENARIOS:
+            later = [fact for fact in facts if fact["kind"] == "encounter_result" and fact["position"] > wally["position"]]
+            assert all(fact["session_id"] == wally["session_id"] for fact in later), later
+            woods = later[:len(WOODS_ENCOUNTERS)] if roxanne else later
+            check_woods_encounters([(fact["pokemon_id"], fact["payload"]) for fact in woods])
+            decision, = view["review"]["capture_decisions"]["items"]
+            check_woods_duplicate(decision, capture["session_id"], capture["sequence"])
+            assert decision["sequence"] == woods[-1]["sequence"], decision
+            print("Room observer verified the Route 104 and Petalburg Woods encounter timeline", flush=True)
+    print("Room observer verified the original level evidence and the Route 102 capture", flush=True)
+
+
 def check_rule_progression(view, facts):
     decision, = view["review"]["level_caps"]["items"]
     assert (decision["status"], decision["cap"], decision["level"]) == ("violation", 8, 9), decision
@@ -447,13 +660,16 @@ def check_rule_progression(view, facts):
     print("Room preserved the original level cap violation after two badge changes in the same session", flush=True)
 
 
-def check_roxanne_progression(view, facts):
+def check_roxanne_progression(view, facts, level=None):
     progress = [fact for fact in facts if fact["kind"] == "progress_observed"]
     assert [(fact["payload"]["badge_mask"], fact["payload"]["league_cleared"]) for fact in progress] == [
         (0, False), (1, False),
     ], progress
     baseline, stone = progress
-    victory, = (fact for fact in facts if fact["kind"] == "encounter_result")
+    encounters = [fact for fact in facts if fact["kind"] == "encounter_result"]
+    victory = encounters[-1]
+    if level is None:
+        assert len(encounters) == 1, encounters
     battle = victory["payload"]["battle"]
     assert battle["outcome"] == 1 and not battle["partial"], battle
     encounter = battle["encounter"]
@@ -473,7 +689,7 @@ def check_roxanne_progression(view, facts):
 
     review, = (item for item in decisions if item["progress_sequence"] == stone["sequence"])
     assert (review["status"], review["cap"], review["level"], review["level_event_id"]) == (
-        "review", 10, 12, None), review
+        "review", 10, 12 if level is None else level, None), review
     assert review["pokemon_id"] == gain["pokemon_id"] == violation["pokemon_id"]
     session = stone["session_id"]
     assert all(item["session_id"] == session for item in (baseline, gain, victory, violation, review))
@@ -565,7 +781,9 @@ def receive_with_room_outage(listener, database, timeout, scenario):
     print("Room view verified for inventory, progress and capture decision evidence", flush=True)
 
 
-def receive_badge_progression(listener, database, timeout):
+def receive_badge_progression(listener, database, timeout, scenario):
+    roxanne = scenario == "oldale-roxanne-resume"
+    masks_before, mask_after = ([0, 1], 1) if roxanne else ([0, 1, 3], 3)
     room_id, player_id = str(uuid4()), str(uuid4())
     observer_id = str(uuid4())
     room_db = database.with_name("rooms.sqlite3")
@@ -580,18 +798,20 @@ def receive_badge_progression(listener, database, timeout):
                      {"player_id": observer_id, "display_name": "Observer"})
         client = RoomClient(f"http://127.0.0.1:{port}", room_id, token)
         cursor, history, previous_session = 0, [], None
-        for mode, expected_masks in (("start", [0, 1, 3]), ("resume", [3])):
+        for mode, expected_masks in (("start", masks_before), ("resume", [mask_after])):
             with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode=mode)) as storage:
                 if mode == "start":
+                    if roxanne:
+                        configure_petalburg_rules(storage, stone_cap=True)
                     source_id = enroll_run(storage)
                     run_id = storage.run_id
                 else:
                     assert storage.run_id == run_id
                     saved = storage.get_progress()
-                    assert saved["badge_mask"] == 3 and not saved["current"], saved
+                    assert saved["badge_mask"] == mask_after and not saved["current"], saved
                 with background_sync(database, run_id, storage.game_code, source_id, client):
                     receive_connection(listener, storage, timeout)
-                    facts = read_batch(storage, cursor)["facts"]
+                    facts = read_all_facts(lambda after: read_batch(storage, after)["facts"], after=cursor)
                     progress = [fact for fact in facts if fact["kind"] == "progress_observed"]
                     masks = [fact["payload"]["badge_mask"] for fact in progress]
                     assert masks == expected_masks, masks
@@ -606,11 +826,49 @@ def receive_badge_progression(listener, database, timeout):
                     wait_for_room_cursor(room_db, room_id, player_id, cursor, require_view=True)
                     facts_path = f"{path}/facts?player_id={player_id}"
                     view_path = f"{path}/view?player_id={player_id}"
-                    assert room_request(port, observer_token, "GET", facts_path)["facts"] == history
-                    view = room_request(port, observer_token, "GET", view_path)["observation"]["progress"]
-                    assert view["badge_mask"] == expected_masks[-1] and not view["league_cleared"], view
-                    assert (view["session_id"], view["sequence"]) == (latest["session_id"], latest["sequence"]), view
+                    observed = read_all_facts(lambda after: room_request(
+                        port, observer_token, "GET", f"{facts_path}&after={after}")["facts"])
+                    assert observed == history
+                    view = room_request(port, observer_token, "GET", view_path)["observation"]
+                    _, expected_view = read_room_view(storage, cursor, None)
+                    assert view == expected_view
+                    saved_progress = view["progress"]
+                    assert saved_progress["badge_mask"] == expected_masks[-1] and not saved_progress["league_cleared"]
+                    assert (saved_progress["session_id"], saved_progress["sequence"]) == (session, latest["sequence"])
+                    if roxanne and mode == "start":
+                        verify(database, "oldale-roxanne", check_room=False)
+                        check_petalburg_room(view, observed, "oldale-roxanne")
+                        original_view = view
+                        original_opportunities = storage.get_capture_opportunities()
+                    elif roxanne:
+                        assert storage.get_capture_opportunities() == original_opportunities
+                        check_roxanne_resume(original_view, view, facts, latest)
                     print(f"Room {mode}: badge masks {masks}, cursor {cursor}, {len(facts)} facts", flush=True)
+
+
+def check_roxanne_resume(before, after, facts, progress):
+    session = progress["session_id"]
+    assert all(fact["session_id"] == session for fact in facts), facts
+    assert sorted(fact["kind"] for fact in facts) == [
+        "INVENTORY_INITIALIZED", "context_started", "observation_interrupted", "progress_observed",
+    ], facts
+    assert progress["payload"]["transition"] == "baseline", progress
+    interruption, = (fact for fact in facts if fact["kind"] == "observation_interrupted")
+    assert interruption["payload"]["reason"] == "transport_closed", interruption
+    assert after["inventory"]["session_id"] == session
+    for field in ("items", "box_observed", "unknown_count"):
+        assert after["inventory"][field] == before["inventory"][field], after["inventory"]
+    before_review, after_review = before["review"], after["review"]
+    for category in ("permadeath", "capture_gaps", "capture_decisions"):
+        assert before_review[category] == after_review[category], after_review[category]
+    original = before_review["level_caps"]["items"]
+    current = after_review["level_caps"]["items"]
+    reopened, *retained = current
+    assert retained == original and not after_review["level_caps"]["has_more"], current
+    assert (reopened["status"], reopened["cap"], reopened["level_event_id"]) == ("review", 10, None), reopened
+    assert (reopened["session_id"], reopened["progress_sequence"]) == (session, progress["sequence"]), reopened
+    lead, = (item for item in after["inventory"]["items"] if item["location"] == "party" and item["slot"] == 1)
+    assert (reopened["pokemon_id"], reopened["level"]) == (lead["pokemon_id"], lead["level"]), reopened
 
 
 def wait_for_room_cursor(database, room_id, player_id, position, *, require_view=False):
@@ -716,10 +974,10 @@ def check_badge_progress(storage, events, losses, encounters):
     print("Badge progress verified through award, rewind and database reopen", flush=True)
 
 
-def check_level_cap(storage):
+def check_level_cap(storage, expected_findings=1):
     findings = storage.get_level_cap_findings()
-    assert len(findings) == 1, findings
-    finding, = findings
+    assert len(findings) == expected_findings, findings
+    finding, = (item for item in findings if item["status"] == "violation")
     assert (finding["status"], finding["cap"], finding["level"]) == ("violation", 8, 9), finding
     kind, raw = storage.db.execute(
         "SELECT type,payload FROM events WHERE id=?", (finding["level_event_id"],)).fetchone()
