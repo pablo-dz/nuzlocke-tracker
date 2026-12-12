@@ -21,6 +21,7 @@ local previous_snapshot = nil
 local previous_inventory = nil
 local previous_error = nil
 local connected = false
+local tutorial_suspended = false
 
 local frames = 0
 local scans = 0
@@ -137,9 +138,19 @@ local function scan_inventory(party, party_json)
     return inventory
 end
 
-local function sample_inventory(gap, progress_baseline)
+local function sample_inventory(gap, progress_baseline, tutorial_active)
     if gap then reset_readers() end
     if gap or progress_baseline then forget_inventory() end
+    if tutorial_active then
+        if not tutorial_suspended then
+            context.inventory_invalid("wally_tutorial")
+            reset_readers()
+            forget_inventory()
+        end
+        tutorial_suspended = true
+        return false
+    end
+    tutorial_suspended = false
     local party, party_error = party_reader.read_party()
     if not party then
         report_invalid(party_error)

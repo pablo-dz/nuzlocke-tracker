@@ -36,6 +36,11 @@ SCENARIOS = {
     "boot": Scenario(240, "boot.lua"),
     "prepare-oldale": Scenario(1360, "prepare-oldale.lua", save_state="oldale.ss0"),
     "oldale-center": Scenario(180, "oldale-center.lua", load_state="oldale.ss0"),
+    "oldale-petalburg": Scenario(19200, "oldale-petalburg.lua", load_state="oldale.ss0"),
+    "petalburg-wally": Scenario(32500, "oldale-petalburg.lua", load_state="oldale.ss0"),
+    "petalburg-woods": Scenario(50000, "oldale-petalburg.lua", load_state="oldale.ss0"),
+    "oldale-roxanne": Scenario(185000, "oldale-petalburg.lua", load_state="oldale.ss0"),
+    "oldale-roxanne-resume": Scenario(185000, "oldale-petalburg.lua", load_state="oldale.ss0"),
     "pc-transfer": Scenario(2800, "pc-transfer.lua", load_state="oldale.ss0"),
     "pc-box-move": Scenario(2500, "pc-transfer.lua", load_state="oldale.ss0"),
     "pc-release": Scenario(2900, "pc-transfer.lua", load_state="oldale.ss0"),
@@ -181,10 +186,13 @@ def run_scenario(args, name):
                 "badge-progression": (name, "badge-progression-resume"),
                 "pc-release-party-resume": ("pc-release-party", "pc-release-party"),
             }.get(name, (name,))
+            steps = [(replay, scenario.script, frames) for replay in replays]
+            if name == "oldale-roxanne-resume":
+                steps.append((name, "roxanne-resume.lua", 600))
             with receiver as (database, bridge_port):
-                for replay in replays:
+                for replay, script, replay_frames in steps:
                     result = subprocess.run(
-                        [str(runner), str(rom), save_argument, str(SCRIPTS / scenario.script), str(frames)],
+                        [str(runner), str(rom), save_argument, str(SCRIPTS / script), str(replay_frames)],
                         cwd=workdir,
                         env={
                             **os.environ,
@@ -196,7 +204,7 @@ def run_scenario(args, name):
                         },
                         capture_output=True,
                         text=True,
-                        timeout=30,
+                        timeout=max(30, replay_frames // 1000),
                         check=False,
                     )
                     if result.stdout:

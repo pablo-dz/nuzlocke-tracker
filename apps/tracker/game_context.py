@@ -208,6 +208,8 @@ def validate_context(message, inventory):
                           encounter=evidence(data.get("encounter"), start, frame))
     elif kind == "inventory_invalid":
         result = {"frame": _integer(data, "frame", 0, FRAME)}
+        if "reason" in data:
+            result["reason"] = reason(data["reason"])
     elif kind == "observation_interrupted":
         result = {"reason": reason(data.get("reason"))}
         for key in ("frame", "last_frame", "first_frame", "candidate_frame"):
