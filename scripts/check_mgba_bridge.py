@@ -1,19 +1,29 @@
 """Receive a headless mGBA replay on the bridge's loopback port and verify a temporary database."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from http.client import HTTPConnection, HTTPSConnection
 import json
 import socket
+import ssl
 import subprocess
 import sys
 
 from pathlib import Path
+from threading import Event
+from time import monotonic, sleep
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from apps.tracker.main import HOST, handle_inventory_connection
 from apps.tracker.capture_zones import parse_capture_zones
+from apps.tracker.room_client import RoomClient, background_sync
+from apps.tracker.room_sync import enroll_run, read_batch
+from apps.tracker.room_view import read_room_view
 from apps.tracker.storage import TrackerStorage
+from apps.rooms.server import RoomHTTPServer
+from apps.rooms.storage import RoomStore
 
 
 EXPECTED = {
@@ -33,8 +43,12 @@ EXPECTED = {
     "wild-duplicate-rewind": ("confirmed", "party"),
     "battle-interruptions": None,
     "badge-progress": None,
+    "badge-progression": None,
+    "roxanne-gym": ("not_capture", None),
     "level-cap-crossing": ("not_capture", None),
     "level-cap-review": ("not_capture", None),
+    "natural-level-crossing": ("not_capture", None),
+    "rules-progression": ("not_capture", None),
 }
 
 EXPECTED_OPPORTUNITIES = {
@@ -62,6 +76,13 @@ EXPECTED_DECISIONS = {
 
 RESUME_SCENARIO = "wild-capture-resume"
 DUPE_SCENARIOS = {"wild-duplicate-capture", "wild-duplicate-rewind", RESUME_SCENARIO}
+SHARED_RULES = {
+    "level-cap-crossing": ("level_caps", "inventory_sequence", "POKEMON_LEVEL_CHANGED"),
+    "natural-level-crossing": ("level_caps", "inventory_sequence", "POKEMON_LEVEL_CHANGED"),
+    "rules-progression": ("level_caps", "inventory_sequence", "POKEMON_LEVEL_CHANGED"),
+    "wild-defeat": ("permadeath", "sequence", "POKEMON_FAINTED"),
+    "wild-escape-then-capture": ("capture_decisions", "sequence", "encounter_result"),
+}
 
 
 def receive_connection(listener, storage, timeout):
@@ -73,22 +94,22 @@ def receive_connection(listener, storage, timeout):
 
 def receive(listener, database, timeout, scenario):
     if scenario == RESUME_SCENARIO:
-        zones = parse_capture_zones({
-            "schema_version": 1, "game_code": "BPEE", "zones": [{"id": "route-101", "maps": [16]}],
-        }, "BPEE")
-        with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode="start",
-                                    initial_rules={"capture_zones": (zones, False, True)})) as storage:
-            receive_connection(listener, storage, timeout)
-        with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode="resume")) as storage:
-            receive_connection(listener, storage, timeout)
+        receive_with_room_outage(listener, database, timeout)
+        return
+    if scenario == "badge-progression":
+        receive_badge_progression(listener, database, timeout)
         return
     with closing(TrackerStorage(database, "headless-context", "BPEE")) as storage:
         if scenario == "wild-defeat":
             storage.enable_permadeath()
-        if scenario == "level-cap-crossing":
+        if scenario in ("level-cap-crossing", "natural-level-crossing"):
             storage.configure_level_caps({(0, False): 8})
         if scenario == "level-cap-review":
             storage.configure_level_caps({(0, False): 7})
+        if scenario == "rules-progression":
+            storage.configure_level_caps({(0, False): 8, (1, False): 9, (3, False): 10})
+        if scenario == "roxanne-gym":
+            storage.configure_level_caps({(0, False): 8, (1, False): 10})
         if scenario in EXPECTED_OPPORTUNITIES:
             storage.configure_capture_zones(parse_capture_zones({
                 "schema_version": 1, "game_code": "BPEE",
@@ -98,6 +119,9 @@ def receive(listener, database, timeout, scenario):
 
 
 def verify(database, scenario):
+    if scenario == "badge-progression":
+        # The receiver checks the local and remote history at each replay boundary.
+        return
     with closing(TrackerStorage(database, "headless-context", "BPEE")) as storage:
         events = [(kind, identity, json.loads(raw)) for kind, identity, raw in storage.db.execute(
             """SELECT e.type,e.pokemon_id,e.payload FROM context_events e
@@ -115,6 +139,10 @@ def verify(database, scenario):
             assert not encounters
             assert {"reset", "savestate_loaded", "frame_gap", "frame_rewind",
                     "callback_unavailable"} <= losses, losses
+        elif scenario in ("natural-level-crossing", "rules-progression"):
+            assert len(encounters) >= 2, encounters
+            assert all(identity is None and data["capture_status"] == "not_capture"
+                       and data["battle"]["outcome"] == 1 for identity, data in encounters), encounters
         else:
             if scenario in EXPECTED_DECISIONS:
                 encounters = check_capture_decision(storage, scenario, encounters, losses)
@@ -130,7 +158,7 @@ def verify(database, scenario):
                 assert result.get("reason") == detail, result
         if scenario == "wild-defeat":
             check_permadeath(storage)
-        if scenario == "level-cap-crossing":
+        if scenario in ("level-cap-crossing", "rules-progression", "natural-level-crossing"):
             check_level_cap(storage)
         if scenario == "level-cap-review":
             findings = storage.get_level_cap_findings()
@@ -170,7 +198,256 @@ def verify(database, scenario):
     }
     if scenario in review:
         check_cli(database, "--review", *review[scenario])
+    if scenario in SHARED_RULES or scenario == "roxanne-gym":
+        verify_shared_rule(database, scenario)
     print(f"TCP + SQLite verified for {scenario} ({len(events)} durable context events)", flush=True)
+
+
+def verify_shared_rule(database, scenario):
+    room_id, player_id, observer_id = (str(uuid4()) for _ in range(3))
+    room_db = database.with_name("rules-room.sqlite3")
+    path = f"/v1/rooms/{room_id}"
+    with closing(RoomStore(room_db)) as rooms:
+        token = rooms.provision_player(player_id)
+        observer = rooms.provision_player(observer_id)
+    with closing(TrackerStorage(database, "headless-context", "BPEE")) as storage:
+        source_id = enroll_run(storage)
+        journal = read_batch(storage, 0)["facts"]
+        cursor = journal[-1]["position"]
+        _, expected_view = read_room_view(storage, cursor, None)
+        with room_http_server(room_db) as port:
+            room_request(port, token, "POST", "/v1/rooms",
+                         {"room_id": room_id, "name": "Rule evidence", "display_name": "Player"})
+            room_request(port, token, "POST", f"{path}/members",
+                         {"player_id": observer_id, "display_name": "Observer"})
+            client = RoomClient(f"http://127.0.0.1:{port}", room_id, token)
+            with background_sync(database, storage.run_id, storage.game_code, source_id, client):
+                wait_for_room_cursor(room_db, room_id, player_id, cursor, require_view=True)
+                view = room_request(port, observer, "GET", f"{path}/view?player_id={player_id}")["observation"]
+                facts = room_request(port, observer, "GET", f"{path}/facts?player_id={player_id}")["facts"]
+    assert view == expected_view and facts == journal
+    if scenario == "roxanne-gym":
+        check_roxanne_progression(view, facts)
+        return
+    category, sequence_field, kind = SHARED_RULES[scenario]
+    decision, = view["review"][category]["items"]
+    evidence = [fact for fact in facts if fact["kind"] == kind
+                and fact["session_id"] == decision["session_id"]
+                and fact["sequence"] == decision[sequence_field]
+                and fact["pokemon_id"] == decision["pokemon_id"]]
+    assert len(evidence) == 1, (decision, evidence)
+    if scenario == "rules-progression":
+        check_rule_progression(view, facts)
+    print(f"Room member verified {category} evidence in the synchronized journal", flush=True)
+
+
+def check_rule_progression(view, facts):
+    decision, = view["review"]["level_caps"]["items"]
+    assert (decision["status"], decision["cap"], decision["level"]) == ("violation", 8, 9), decision
+    gains = [fact for fact in facts if fact["event_id"] == decision["level_event_id"]
+             and fact["kind"] == "POKEMON_LEVEL_CHANGED"]
+    gain, = gains
+    progress = [fact for fact in facts if fact["kind"] == "progress_observed"]
+    assert [(fact["payload"]["badge_mask"], fact["payload"]["league_cleared"]) for fact in progress] == [
+        (0, False), (1, False), (3, False),
+    ], progress
+    assert {fact["session_id"] for fact in [*progress, gain]} == {decision["session_id"]}
+    assert progress[0]["sequence"] == decision["progress_sequence"]
+    assert progress[0]["position"] < gain["position"] < progress[1]["position"] < progress[2]["position"]
+    latest = view["progress"]
+    assert (latest["session_id"], latest["sequence"], latest["badge_mask"]) == (
+        progress[2]["session_id"], progress[2]["sequence"], 3), latest
+    assert decision["progress"]["badge_mask"] == 0, decision
+    print("Room preserved the original level cap violation after two badge changes in the same session", flush=True)
+
+
+def check_roxanne_progression(view, facts):
+    progress = [fact for fact in facts if fact["kind"] == "progress_observed"]
+    assert [(fact["payload"]["badge_mask"], fact["payload"]["league_cleared"]) for fact in progress] == [
+        (0, False), (1, False),
+    ], progress
+    baseline, stone = progress
+    victory, = (fact for fact in facts if fact["kind"] == "encounter_result")
+    battle = victory["payload"]["battle"]
+    assert battle["outcome"] == 1 and not battle["partial"], battle
+    encounter = battle["encounter"]
+    assert encounter["battle_type"] == "trainer" and encounter["map_id"] == 0x0B03, encounter
+    assert [(mon["species"], mon["level"]) for mon in encounter["opponents"]] == [
+        (74, 12), (74, 12), (320, 15),
+    ], encounter
+
+    decisions = view["review"]["level_caps"]["items"]
+    violation, = (item for item in decisions if item["status"] == "violation")
+    assert (violation["cap"], violation["level"], violation["progress_sequence"]) == (
+        8, 9, baseline["sequence"]), violation
+    gain, = (fact for fact in facts if fact["kind"] == "POKEMON_LEVEL_CHANGED"
+             and fact["event_id"] == violation["level_event_id"])
+    assert gain["payload"]["data"] == {"before": 8, "after": 9}, gain
+    assert baseline["position"] < gain["position"] < victory["position"] < stone["position"]
+
+    review, = (item for item in decisions if item["progress_sequence"] == stone["sequence"])
+    assert (review["status"], review["cap"], review["level"], review["level_event_id"]) == (
+        "review", 10, 12, None), review
+    assert review["pokemon_id"] == gain["pokemon_id"] == violation["pokemon_id"]
+    session = stone["session_id"]
+    assert all(item["session_id"] == session for item in (baseline, gain, victory, violation, review))
+    latest = view["progress"]
+    assert (latest["session_id"], latest["sequence"], latest["badge_mask"]) == (
+        session, stone["sequence"], 1), latest
+    print("Room verified Roxanne's victory, the preserved level-eight violation and the new level-ten cap", flush=True)
+
+
+def receive_with_room_outage(listener, database, timeout):
+    room_id, player_id = str(uuid4()), str(uuid4())
+    room_db = database.with_name("rooms.sqlite3")
+    path = f"/v1/rooms/{room_id}"
+    failed_send = Event()
+
+    class OutageClient(RoomClient):
+        def send_batch(self, batch):
+            try:
+                return super().send_batch(batch)
+            except OSError:
+                failed_send.set()
+                raise
+
+    zones = parse_capture_zones({
+        "schema_version": 1, "game_code": "BPEE", "zones": [{"id": "route-101", "maps": [16]}],
+    }, "BPEE")
+    with closing(RoomStore(room_db)) as rooms:
+        token = rooms.provision_player(player_id)
+        outsider = rooms.provision_player(str(uuid4()))
+    with ExitStack() as sync:
+        with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode="start",
+                                    initial_rules={"capture_zones": (zones, False, True)})) as storage:
+            source_id = enroll_run(storage)
+            with room_http_server(room_db) as port:
+                room_request(port, token, "POST", "/v1/rooms",
+                             {"room_id": room_id, "name": "Route 101", "display_name": "Player"})
+                client = OutageClient(f"http://127.0.0.1:{port}", room_id, token)
+                sync.enter_context(background_sync(database, storage.run_id, storage.game_code, source_id, client))
+                receive_connection(listener, storage, timeout)
+                first = read_batch(storage, 0)
+                acknowledged = first["facts"][-1]["position"]
+                wait_for_room_cursor(room_db, room_id, player_id, acknowledged)
+                room_request(port, outsider, "POST", f"{path}/facts", first, expected=404)
+        with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode="resume")) as storage:
+            receive_connection(listener, storage, timeout)
+            pending = read_batch(storage, acknowledged)["facts"]
+            assert pending, "Expected the second capture to be saved while the room is offline"
+        assert failed_send.wait(timeout=4), "Expected a failed HTTP delivery while the room is offline"
+        with closing(RoomStore(room_db)) as rooms:
+            assert rooms.get_run(room_id, player_id).last_position == acknowledged
+        with room_http_server(room_db, port):
+            wait_for_room_cursor(room_db, room_id, player_id, pending[-1]["position"], require_view=True)
+            retried = room_request(port, token, "POST", f"{path}/facts", first)
+            assert retried["last_position"] == pending[-1]["position"], retried
+            observed = room_request(port, token, "GET", f"{path}/facts")["facts"]
+            view = room_request(port, token, "GET", f"{path}/view")["observation"]
+    assert observed == first["facts"] + pending, observed
+    outcomes = [fact for fact in observed if fact["kind"] == "encounter_result"]
+    assert len(outcomes) == 2 and outcomes[0]["session_id"] != outcomes[1]["session_id"], outcomes
+    assert outcomes[0]["pokemon_id"] == outcomes[1]["pokemon_id"] and outcomes[0]["pokemon_id"] is not None
+    assert view["progress"]["session_id"] == outcomes[1]["session_id"]
+    assert view["progress"]["badge_mask"] == 0
+    assert view["inventory"]["box_observed"] and any(item["location"] == "box" for item in view["inventory"]["items"])
+    assert any(item["pokemon_id"] == outcomes[1]["pokemon_id"] and item["location"] == "party"
+               for item in view["inventory"]["items"])
+    decision, = view["review"]["capture_decisions"]["items"]
+    assert decision["status"] == "reobserved" and decision["session_id"] == outcomes[1]["session_id"]
+    assert (decision["family_capture_session_id"], decision["family_capture_sequence"]) == (
+        outcomes[0]["session_id"], outcomes[0]["sequence"])
+    losses = [fact["payload"]["reason"] for fact in observed if fact["kind"] == "observation_interrupted"]
+    assert losses == ["transport_closed", "transport_closed"], losses
+    print("Background room sync recovered all facts after recording a real capture while offline", flush=True)
+    print("Room view verified for inventory, progress and capture decision evidence", flush=True)
+
+
+def receive_badge_progression(listener, database, timeout):
+    room_id, player_id = str(uuid4()), str(uuid4())
+    observer_id = str(uuid4())
+    room_db = database.with_name("rooms.sqlite3")
+    path = f"/v1/rooms/{room_id}"
+    with closing(RoomStore(room_db)) as rooms:
+        token = rooms.provision_player(player_id)
+        observer_token = rooms.provision_player(observer_id)
+    with room_http_server(room_db) as port:
+        room_request(port, token, "POST", "/v1/rooms",
+                     {"room_id": room_id, "name": "Badge progression", "display_name": "Player"})
+        room_request(port, token, "POST", f"{path}/members",
+                     {"player_id": observer_id, "display_name": "Observer"})
+        client = RoomClient(f"http://127.0.0.1:{port}", room_id, token)
+        cursor, history, previous_session = 0, [], None
+        for mode, expected_masks in (("start", [0, 1, 3]), ("resume", [3])):
+            with closing(TrackerStorage(database, "headless-context", "BPEE", run_mode=mode)) as storage:
+                if mode == "start":
+                    source_id = enroll_run(storage)
+                    run_id = storage.run_id
+                else:
+                    assert storage.run_id == run_id
+                    saved = storage.get_progress()
+                    assert saved["badge_mask"] == 3 and not saved["current"], saved
+                with background_sync(database, run_id, storage.game_code, source_id, client):
+                    receive_connection(listener, storage, timeout)
+                    facts = read_batch(storage, cursor)["facts"]
+                    progress = [fact for fact in facts if fact["kind"] == "progress_observed"]
+                    masks = [fact["payload"]["badge_mask"] for fact in progress]
+                    assert masks == expected_masks, masks
+                    assert all(not fact["payload"]["league_cleared"] for fact in progress)
+                    latest = progress[-1]
+                    session = latest["session_id"]
+                    assert {fact["session_id"] for fact in progress} == {session}
+                    assert session != previous_session
+                    previous_session = session
+                    history.extend(facts)
+                    cursor = facts[-1]["position"]
+                    wait_for_room_cursor(room_db, room_id, player_id, cursor, require_view=True)
+                    facts_path = f"{path}/facts?player_id={player_id}"
+                    view_path = f"{path}/view?player_id={player_id}"
+                    assert room_request(port, observer_token, "GET", facts_path)["facts"] == history
+                    view = room_request(port, observer_token, "GET", view_path)["observation"]["progress"]
+                    assert view["badge_mask"] == expected_masks[-1] and not view["league_cleared"], view
+                    assert (view["session_id"], view["sequence"]) == (latest["session_id"], latest["sequence"]), view
+                    print(f"Room {mode}: badge masks {masks}, cursor {cursor}, {len(facts)} facts", flush=True)
+
+
+def wait_for_room_cursor(database, room_id, player_id, position, *, require_view=False):
+    deadline = monotonic() + 8
+    with closing(RoomStore(database)) as rooms:
+        while monotonic() < deadline:
+            run = rooms.get_run(room_id, player_id)
+            if run is not None and run.last_position == position:
+                if not require_view:
+                    return
+                view = rooms.get_view(room_id, player_id)
+                if view is not None and view["observation"]["position"] == position:
+                    return
+            sleep(0.05)
+    assert False, f"Room did not acknowledge cursor {position}"
+
+
+@contextmanager
+def room_http_server(database, port=0, **options):
+    with RoomHTTPServer(database, port, **options) as server, ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(server.serve_forever, 0.05)
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            future.result()
+
+
+def room_request(port, token, method, path, payload=None, *, expected=200, cafile=None):
+    connection = (HTTPSConnection("localhost", port, timeout=3, context=ssl.create_default_context(cafile=cafile))
+                  if cafile else HTTPConnection("127.0.0.1", port, timeout=3))
+    with closing(connection):
+        body = json.dumps(payload).encode() if payload is not None else None
+        connection.request(method, path, body=body,
+                           headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        with connection.getresponse() as response:
+            result = json.load(response)
+            assert response.status == expected, (response.status, result)
+            return result
 
 
 def check_cli(database, action, prefix, detail):

@@ -12,11 +12,13 @@ if __package__:
         capture_opportunity, is_shiny_encounter, later_capture_decision, opening_opponent, species_families,
     )
     from .inventory_events import _index_inventory
+    from .room_sync import SCHEMA as ROOM_SYNC_SCHEMA
 else:
     from capture_zones import (
         capture_opportunity, is_shiny_encounter, later_capture_decision, opening_opponent, species_families,
     )
     from inventory_events import _index_inventory
+    from room_sync import SCHEMA as ROOM_SYNC_SCHEMA
 
 
 # Events that deserve a permanent historical record.
@@ -112,7 +114,7 @@ def pokemon_identity(pokemon):
     return f"{pokemon['ot_id']:08X}:{pokemon['pid']:08X}"
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # JSON stores only useful attributes; identity, species and location are columns.
 COMMON_FIELDS = (
@@ -188,7 +190,7 @@ class TrackerStorage:
             if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").fetchone():
                 raise ValueError("Legacy database detected. Migration required.")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION):
+            if not 0 <= version <= SCHEMA_VERSION:
                 raise ValueError(f"Unsupported database version: {version}")
             if run_mode != "open_or_create":
                 has_runs = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone()
@@ -360,26 +362,29 @@ class TrackerStorage:
                     FOREIGN KEY (run_id,pokemon_id) REFERENCES pokemon(run_id,pokemon_id)
                 ) WITHOUT ROWID""")
                 self.db.execute("CREATE INDEX idx_level_cap_findings_run ON level_cap_findings(run_id)")
-            self.db.execute("""CREATE TABLE duplicate_clause_runs (
-                run_id TEXT PRIMARY KEY REFERENCES runs(id)
-            ) WITHOUT ROWID""")
-            self.db.execute("""CREATE TABLE capture_family_claims (
-                run_id TEXT NOT NULL REFERENCES duplicate_clause_runs(run_id),
-                family_id INTEGER NOT NULL,
-                session_id TEXT NOT NULL,
-                sequence INTEGER NOT NULL,
-                PRIMARY KEY (run_id, family_id),
-                FOREIGN KEY (session_id, sequence) REFERENCES context_events(session_id, sequence)
-            ) WITHOUT ROWID""")
-            self.db.execute("""CREATE TABLE capture_duplicate_evidence (
-                session_id TEXT NOT NULL,
-                sequence INTEGER NOT NULL,
-                run_id TEXT NOT NULL,
-                family_id INTEGER NOT NULL,
-                PRIMARY KEY (session_id, sequence),
-                FOREIGN KEY (session_id, sequence) REFERENCES capture_decisions(session_id, sequence),
-                FOREIGN KEY (run_id, family_id) REFERENCES capture_family_claims(run_id, family_id)
-            ) WITHOUT ROWID""")
+            if version < 8:
+                self.db.execute("""CREATE TABLE duplicate_clause_runs (
+                    run_id TEXT PRIMARY KEY REFERENCES runs(id)
+                ) WITHOUT ROWID""")
+                self.db.execute("""CREATE TABLE capture_family_claims (
+                    run_id TEXT NOT NULL REFERENCES duplicate_clause_runs(run_id),
+                    family_id INTEGER NOT NULL,
+                    session_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    PRIMARY KEY (run_id, family_id),
+                    FOREIGN KEY (session_id, sequence) REFERENCES context_events(session_id, sequence)
+                ) WITHOUT ROWID""")
+                self.db.execute("""CREATE TABLE capture_duplicate_evidence (
+                    session_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    run_id TEXT NOT NULL,
+                    family_id INTEGER NOT NULL,
+                    PRIMARY KEY (session_id, sequence),
+                    FOREIGN KEY (session_id, sequence) REFERENCES capture_decisions(session_id, sequence),
+                    FOREIGN KEY (run_id, family_id) REFERENCES capture_family_claims(run_id, family_id)
+                ) WITHOUT ROWID""")
+            for statement in ROOM_SYNC_SCHEMA:
+                self.db.execute(statement)
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def configure_rules(self, *, capture_zones=None, permadeath=False, level_caps=None):
@@ -404,14 +409,16 @@ class TrackerStorage:
         """Activate permadeath prospectively and keep it enabled for this run."""
         self.configure_rules(permadeath=True)
 
-    def _permadeath_evidence(self, pokemon_id=None):
+    def _permadeath_evidence(self, pokemon_id=None, *, limit=None):
         query = """
             SELECT e.id,e.session_id,e.sequence,e.occurred_at,d.pokemon_id
             FROM permadeath_deaths d JOIN events e ON e.id=d.event_id
             WHERE d.run_id=?
         """
         if pokemon_id is None:
-            return self.db.execute(query + " ORDER BY e.id", (self.run_id,))
+            order = " ORDER BY e.id" if limit is None else " ORDER BY e.id DESC LIMIT ?"
+            params = (self.run_id,) if limit is None else (self.run_id, limit)
+            return self.db.execute(query + order, params)
         return self.db.execute(query + " AND d.pokemon_id=?", (self.run_id, pokemon_id))
 
     def get_permadeath(self, pokemon_id):
@@ -467,7 +474,7 @@ class TrackerStorage:
         return {zone: {"status": status, "session_id": session, "sequence": sequence, "pokemon_id": identity}
                 for zone, status, session, sequence, identity in rows}
 
-    def get_capture_decisions(self):
+    def get_capture_decisions(self, *, limit=None):
         """Return capture rule decisions and their durable evidence references."""
         family_columns = "NULL,NULL,NULL"
         family_joins = ""
@@ -479,6 +486,7 @@ class TrackerStorage:
                 LEFT JOIN capture_family_claims f ON f.run_id=x.run_id AND f.family_id=x.family_id
             """
             zone_evidence = "AND x.family_id IS NULL"
+        order = "ASC" if limit is None else "DESC"
         rows = self.db.execute(f"""
             SELECT d.zone_id,d.session_id,d.sequence,e.pokemon_id,d.status,d.reason,
                    o.session_id,o.sequence,{family_columns}
@@ -488,8 +496,8 @@ class TrackerStorage:
             {family_joins}
             LEFT JOIN capture_opportunities o ON o.run_id=d.run_id AND o.zone_id=d.zone_id
                                                 AND d.status!='exempt' {zone_evidence}
-            WHERE d.run_id=? ORDER BY s.rowid,d.sequence
-        """, (self.run_id,))
+            WHERE d.run_id=? ORDER BY s.rowid {order},d.sequence {order} LIMIT ?
+        """, (self.run_id, -1 if limit is None else limit))
         decisions = []
         for row in rows:
             zone, session, sequence, identity, status, reason, first_session, first_sequence, family, source, source_seq = row
@@ -521,7 +529,7 @@ class TrackerStorage:
         self.db.executemany("INSERT INTO level_cap_stages VALUES (?,?,?,?)",
                             ((self.run_id, mask, cleared, cap) for (mask, cleared), cap in stages.items()))
 
-    def get_level_cap_findings(self, *, include_evidence=False):
+    def get_level_cap_findings(self, *, include_evidence=False, limit=None):
         """Return rule decisions and their inventory and progress evidence references."""
         columns = ""
         evidence_joins = ""
@@ -531,13 +539,15 @@ class TrackerStorage:
                 JOIN context_events p ON p.session_id=f.session_id AND p.sequence=f.progress_sequence
                 LEFT JOIN events e ON e.id=f.level_event_id
             """
+        order = "ASC" if limit is None else "DESC"
         rows = self.db.execute(f"""
             SELECT f.status,f.pokemon_id,f.observed_level,f.cap,f.session_id,f.progress_sequence,
                    f.inventory_sequence,f.level_event_id{columns}
             FROM level_cap_findings f JOIN sessions s ON s.id=f.session_id
             {evidence_joins}
-            WHERE f.run_id=? ORDER BY s.rowid,f.progress_sequence,f.inventory_sequence,f.pokemon_id
-        """, (self.run_id,))
+            WHERE f.run_id=? ORDER BY s.rowid {order},f.progress_sequence {order},
+                f.inventory_sequence {order},f.pokemon_id LIMIT ?
+        """, (self.run_id, -1 if limit is None else limit))
         fields = ("status", "pokemon_id", "level", "cap", "session_id", "progress_sequence",
                   "inventory_sequence", "level_event_id")
         findings = []
@@ -554,20 +564,26 @@ class TrackerStorage:
         """Read persisted rule outcomes and their evidence in a single SQLite view."""
         with self.db:
             self.db.execute("BEGIN")
-            version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            self.schema_version = version
-            deaths = list(self._permadeath_evidence()) if version >= 4 else []
-            gaps = []
-            if version >= 5:
-                gaps = [(zone, session, sequence, identity, kind, json.loads(raw))
-                        for zone, session, sequence, identity, kind, raw in self.db.execute("""
-                            SELECT o.zone_id,o.session_id,o.sequence,e.pokemon_id,e.type,e.payload
-                            FROM capture_opportunities o JOIN context_events e
-                                ON e.session_id=o.session_id AND e.sequence=o.sequence
-                            WHERE o.run_id=? AND o.status='indeterminate' ORDER BY o.zone_id
-                        """, (self.run_id,))]
-            captures = self.get_capture_decisions() if version >= 6 else []
-            levels = self.get_level_cap_findings(include_evidence=True) if version >= 7 else []
+            self.schema_version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            return self.read_rule_review()
+
+    def read_rule_review(self, limit=None):
+        """Read rule evidence inside an existing transaction."""
+        version = self.schema_version
+        deaths = list(self._permadeath_evidence(limit=limit)) if version >= 4 else []
+        gaps = []
+        if version >= 5:
+            order = "o.zone_id" if limit is None else "s.rowid DESC,o.sequence DESC"
+            gaps = [(zone, session, sequence, identity, kind, json.loads(raw))
+                    for zone, session, sequence, identity, kind, raw in self.db.execute(f"""
+                        SELECT o.zone_id,o.session_id,o.sequence,e.pokemon_id,e.type,e.payload
+                        FROM capture_opportunities o JOIN context_events e
+                            ON e.session_id=o.session_id AND e.sequence=o.sequence
+                        JOIN sessions s ON s.id=o.session_id
+                        WHERE o.run_id=? AND o.status='indeterminate' ORDER BY {order} LIMIT ?
+                    """, (self.run_id, -1 if limit is None else limit))]
+        captures = self.get_capture_decisions(limit=limit) if version >= 6 else []
+        levels = self.get_level_cap_findings(include_evidence=True, limit=limit) if version >= 7 else []
         return deaths, gaps, captures, levels
 
     def _insert_level_cap_findings(self, session_id, findings, level_event_ids):

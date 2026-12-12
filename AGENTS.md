@@ -23,7 +23,7 @@
 4. Implementa los cambios directamente en el repositorio y señala las rutas relevantes.
 5. Ejecuta las pruebas unitarias y experimentales pertinentes. Para mGBA, usa el entorno de pruebas y copias privadas de los saves. Distingue memoria simulada de ejecución con una ROM real.
 6. Analiza los comandos ejecutados, sus resultados y las limitaciones. Presenta solo resultados y logs observados. Mide el rendimiento cuando sea pertinente y delimita qué cubren las mediciones. Registra la evidencia pendiente o el bloqueo cuando una prueba no se haya podido ejecutar.
-7. Actualiza `docs/ROADMAP.md` con la evidencia y el estado real. Actualiza también `docs/PROJECT_CONTEXT.md` cuando cambien decisiones de arquitectura, contratos, invariantes o detalles duraderos del entorno. Mantén como pendientes los criterios de validación que aún carezcan de evidencia.
+7. Actualiza `docs/ROADMAP.md` con la evidencia y el estado real. Revisa `README.md` al cerrar cada subfase y actualízalo cuando cambien las funciones disponibles, la compatibilidad, el uso o el avance público. Escribe para quien descubre el repositorio y remite los detalles técnicos al roadmap o al contexto. Actualiza `docs/PROJECT_CONTEXT.md` cuando cambien decisiones de arquitectura, contratos, invariantes o detalles duraderos del entorno. Mantén como pendientes los criterios de validación que aún carezcan de evidencia.
 8. Cierra con un resumen del cambio, las pruebas y el siguiente paso concreto. Incluye una acción manual solo cuando dependa del usuario.
 
 ## Invariantes técnicos

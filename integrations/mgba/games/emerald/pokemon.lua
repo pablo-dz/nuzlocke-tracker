@@ -23,9 +23,7 @@ local NATURES = {
 
 -- Decrypt Pokemon substructures and validate checksum
 
-local function decrypt_pokemon(address, pid, ot_id, core)
-    local key = (pid ~ ot_id) & 0xFFFFFFFF
-    local order = ORDERS[(pid % 24) + 1]
+local function decrypt_pokemon(address, key, order, expected, core)
 
     local blocks = {}
     local checksum = 0
@@ -54,8 +52,6 @@ local function decrypt_pokemon(address, pid, ot_id, core)
         blocks[block_name] = words
     end
 
-    local expected = core:read16(address + 0x1C)
-
     if (checksum & 0xFFFF) ~= expected then
         return nil
     end
@@ -63,20 +59,41 @@ local function decrypt_pokemon(address, pid, ot_id, core)
     return blocks
 end
 
+local function matches_plaintext(address, order, blocks, core)
+    for i = 0, 3 do
+        local words = blocks[order:sub(i + 1, i + 1)]
+        for j = 0, 2 do
+            if core:read32(address + 0x20 + i * 12 + j * 4) ~= words[j + 1] then
+                return false
+            end
+        end
+    end
+    return true
+end
+
 
 -- Read the common 80-byte Pokemon structure
 
-local function read_box_pokemon(address, core)
+local function read_box_pokemon(address, core, prior)
     core = core or emu
     local pid = core:read32(address)
     local ot_id = core:read32(address + 0x04)
 
-    local blocks = decrypt_pokemon(
-        address, pid, ot_id, core
-    )
+    local key = (pid ~ ot_id) & 0xFFFFFFFF
+    local order = ORDERS[(pid % 24) + 1]
+    local expected = core:read16(address + 0x1C)
+    local blocks = decrypt_pokemon(address, key, order, expected, core)
 
     if not blocks then
-        return nil
+        -- Emerald sometimes leaves its party data decrypted at a frame boundary.
+        -- A checksum alone cannot distinguish that from a partially processed slot.
+        if not prior or not prior.blocks or prior.pid ~= pid or prior.ot_id ~= ot_id
+            or prior.checksum ~= expected or not matches_plaintext(address, order, prior.blocks, core) then
+            return nil
+        end
+        blocks = prior.blocks
+    elseif prior then
+        prior.pid, prior.ot_id, prior.checksum, prior.blocks = pid, ot_id, expected, blocks
     end
 
     local g = blocks.G

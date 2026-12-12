@@ -1,26 +1,14 @@
 -- Exercise the original Roxanne award script from an isolated overworld checkpoint.
 local root = assert(os.getenv("NUZLOCKE_MGBA_ROOT"))
-assert(emu:loadStateFile("oldale.ss0", C.SAVESTATE.RTC))
+local scenario = os.getenv("NUZLOCKE_MGBA_SCENARIO")
+local progression = scenario == "badge-progression"
+local resume = scenario == "badge-progression-resume"
+local checkpoint = resume and "progress.ss0" or "oldale.ss0"
+assert(emu:loadStateFile(checkpoint, C.SAVESTATE.RTC))
 package.path = root .. "/integrations/mgba/?.lua;" .. package.path
 
-local save_block = 0x03005D8C
-local overworld = 0x08085E5D
-local flags_offset = 0x1270 + (0x860 >> 3)
-local award_script = 0x08212F79
-local script_context = 0x03000E40
-local script_status = 0x03000E38
-local script_table = 0x081DB67C
-
-local function badge_flags()
-    local base = emu:read32(save_block)
-    assert(base >= 0x02000000 and base + flags_offset + 2 <= 0x02040000)
-    return emu:read16(base + flags_offset)
-end
-
-assert((badge_flags() & 0x7F80) == 0, "Expected a checkpoint before the first badge")
-assert(emu:readRange(award_script, 11) == string.char(
-    0x29, 0xF0, 0x04, 0x29, 0x67, 0x08, 0x16, 0x5A, 0x40, 0x01, 0x00),
-    "Expected the reference badge award script")
+local badges = dofile(root .. "/tests/mgba/native-badges.lua")
+assert(badges.mask() == (resume and 3 or 0), "Unexpected starting badge flags")
 
 console = {log = function(_, message) print(message) end}
 local port = tonumber(os.getenv("NUZLOCKE_MGBA_TEST_BRIDGE_PORT"))
@@ -40,29 +28,45 @@ end)
 
 callbacks:add("testBeforeFrame", function()
     ticks = ticks + 1
+    if resume then return end
     if ticks == 16 then
-        assert(emu:read32(0x030022C4) == overworld)
-        assert(emu:read32(script_context + 0x5C) == script_table)
-        assert(emu:read8(script_status) == 2 and emu:read8(script_context + 1) == 0,
-            "Expected the global script engine to be idle")
-        -- Only the test harness supplies the entry point; the ROM executes the award.
-        emu:write32(script_context + 8, award_script)
-        emu:write8(script_context + 1, 1)
-        emu:write8(script_status, 0)
+        badges.start("stone")
     elseif ticks == 24 then
-        assert((badge_flags() & 0x7F80) == 0x80, "The game script did not award the Stone Badge")
-        local base = emu:read32(save_block)
-        assert(emu:read16(base + 0x139C + (0x405A - 0x4000) * 2) == 1,
-            "The game did not record the gym script's story state")
+        assert(badges.mask() == 1, "The game script did not award the Stone Badge")
+        badges.verify_stone_story()
         print("Roxanne's ROM script awarded the Stone Badge")
-    elseif ticks == 40 then
+    elseif ticks == 40 and not progression then
         assert(emu:loadStateFile("oldale.ss0", C.SAVESTATE.RTC))
         reader.reset()
-        assert((badge_flags() & 0x7F80) == 0, "Checkpoint did not restore the original flags")
+        assert(badges.mask() == 0, "Checkpoint did not restore the original flags")
+    elseif progression then
+        if ticks == 1800 then
+            badges.start("knuckle")
+        elseif ticks == 1808 then
+            assert(badges.mask() == 3, "The game script did not award the Knuckle Badge")
+            print("Brawly's ROM script awarded the Knuckle Badge")
+        end
+        emu:setKeys(not badges.idle() and ticks % 16 < 3 and 1 << C.GBA_KEY.A or 0)
     end
 end)
 
 callbacks:add("testFinished", function()
+    if progression then
+        assert(table.concat(observations, ",") == "0,1,3", "Unexpected badge progression")
+        assert(badges.idle(), "Expected the Knuckle Badge script to finish before saving")
+        emu:setKeys(0)
+        local state = assert(emu:saveStateBuffer(C.SAVESTATE.RTC | C.SAVESTATE.SAVEDATA))
+        local file = assert(io.open("progress.ss0", "wb"))
+        assert(file:write(state))
+        assert(file:close())
+        print("TEST_OK Baseline, Stone and Knuckle Badges observed")
+        return
+    end
+    if resume then
+        assert(table.concat(observations, ",") == "3", "Expected the two badges from the checkpoint")
+        print("TEST_OK Both badges observed after reopening mGBA")
+        return
+    end
     assert(table.concat(observations, ",") == "0,1,0", "Unexpected stable badge observations")
     print("TEST_OK Baseline, Stone Badge and restored baseline observed")
 end)

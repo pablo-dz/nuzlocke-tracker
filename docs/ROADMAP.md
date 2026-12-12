@@ -1,8 +1,12 @@
 # Nuzlocke Tracker — roadmap y continuidad
 
-Última auditoría local: 9 de diciembre de 2026. Las etiquetas describen el estado de trabajo.
+Última auditoría local: 11 de diciembre de 2026. El backend de salas, la sincronización y el panel quedaron en el commit local `3c7229e`. La referencia local de `origin/develop` sigue en la PR #9, que cerró el tracker local.
 
 La prioridad es completar el tracker automático, primero en local y luego en salas multijugador. El PvP se retomará cuando el tracker esté validado de extremo a extremo.
+
+## Próximo paso
+
+El lector y los escenarios de Emerald quedan consolidados con sus pruebas. El benchmark queda pendiente de revisión. Después corresponde preparar la entrega de salas para revisión.
 
 ## Estado por fases
 
@@ -27,17 +31,25 @@ La prioridad es completar el tracker automático, primero en local y luego en sa
 | 3.3.4.A | Observación durable de progreso | Medalla Piedra, rebobinado y reapertura de SQLite validados en BPEE rev. 0 |
 | 3.3.4.B | Límites de nivel configurables | Infracción y revisión validadas con una subida real de nivel en Emerald |
 | 3.3.5 | Cláusula de duplicados | Validada con familias de Emerald, capturas confirmadas y reobservación por TCP y SQLite |
-| 3.4 | Cierre del tracker local, revisión de infracciones y recuperación de sesiones | Entrega local validada con los fixtures de referencia. Pendiente integración en `develop` |
+| 3.4 | Cierre del tracker local, revisión de infracciones y recuperación de sesiones | Validado con los fixtures de referencia y fusionado en `develop` mediante la PR #9 |
 | 3.4.1 | Iniciar, listar y retomar partidas locales | Validado con pruebas de CLI y dos sesiones de mGBA headless por TCP y SQLite |
 | 3.4.2 | Consultar inventario y progreso guardados | Validado con inventario de PC y progreso de Emerald por TCP, SQLite y CLI |
 | 3.4.3 | Revisar infracciones y casos indeterminados con su evidencia | Validado con hallazgos reales de Emerald por TCP, SQLite y CLI |
-| 4 | Backend, salas, jugadores, sincronización y persistencia remota | Siguiente tras integrar la entrega local |
-| 5 | Interfaz del tracker y experiencia multijugador | Pendiente |
-| 6 | Validación de extremo a extremo del tracker | Pendiente |
+| 4 | Backend, salas, jugadores, sincronización y persistencia remota | Flujo inicial validado en red privada. Despliegue público pendiente |
+| 4.1 | Identidad de salas y participantes | Validado con SQLite temporal, reapertura y reintentos concurrentes |
+| 4.2 | Vincular partidas locales y definir el contrato de sincronización | Validado entre dos SQLite con eventos de dos sesiones reales de mGBA |
+| 4.3 | Transporte y acceso a salas | API HTTP validada en loopback con credenciales y hechos de mGBA |
+| 4.4 | Cliente de sincronización y reconexión del tracker | Validado con una captura real durante una caída de la API y recuperación posterior |
+| 4.5 | Inventario, progreso y decisiones compartidas | Vista por jugador validada por HTTP con datos de Emerald |
+| 4.6 | Acceso seguro entre equipos y validación de salas | Validado por HTTPS con dos equipos físicos y dos partidas de Emerald |
+| 5 | Interfaz del tracker y experiencia multijugador | En curso |
+| 5.1 | Vista web de una sala existente | Validada en Chrome de escritorio y a ancho móvil con la API local |
+| 5.2 | Crear salas y gestionar participantes desde la interfaz | Creación, alta y acceso por enlace validados en Chrome |
+| 6 | Validación de extremo a extremo del tracker | Capturas, recuperación y reapertura validadas en dos equipos. Primer gimnasio y cambio de límite validados en headless. Pendiente el recorrido normal con reglas activas en la LAN |
 
 ## Estado verificado del repositorio
 
-- La PR #8 quedó fusionada en `develop` en `9fea94a`, con `90116f2` en su ascendencia. La fase 3.4 se inició en `feature/local-tracker` desde ese merge. La auditoría inicial había encontrado `feature/game-context` en `45a57f6`, sobre `develop` en `265774c`.
+- La PR #9 quedó fusionada en `develop` en `8b58324`, con `7dabd18` en su ascendencia. La fase 3.4 se inició sobre el merge `9fea94a` de la PR #8. La auditoría inicial había encontrado `feature/game-context` en `45a57f6`, sobre `develop` en `265774c`.
 - Al inicio de la auditoría no había cambios en archivos rastreados ni entradas en el stash. `AGENTS.md`, los dos documentos de `docs/`, `game_state_probe.lua` y su test estaban sin rastrear. Los dos archivos del probe coinciden byte a byte con `nuzlocke_game_state_probe.zip`.
 - `python3 -m unittest discover -s tests -v` aprobó 61 tests en 0,297 s con Python 3.14.3. `lua tests/lua/test_location.lua` y `lua tests/lua/test_game_state_probe.lua` aprobaron con Lua 5.5.1. Las pruebas de los lectores usan memoria simulada y el receptor de inventario se ejercita con sockets locales emparejados.
 - El catálogo regenerado con `scripts/build_emerald_map_catalog.py` y un destino temporal coincide byte a byte con el archivo rastreado (518 mapas, 213 secciones, 61.421 bytes). La fuente local `pret/pokeemerald` está en `6794a61d4d2d1efdc5a8002bd0fd05ac2a06f516`.
@@ -396,7 +408,159 @@ Los guiones de `wild-escape` y `wild-escape-then-capture` programan los comandos
 
 Pasaron 136 pruebas Python, seis suites en cada versión de Lua (5.4.7 y 5.5.1), `battle-suite` con 11 de 11, `oldale-center` y los 18 escenarios por TCP y SQLite. En cuatro ensayos adicionales con retrasos controlados en la caminata, la huida y el siguiente ciclo pasaron con primeras entradas entre los frames 426 y 1727. El control negativo `wild-escape --frames 2300` devolvió `FAIL` tras la huida, antes de observar el segundo encuentro.
 
-La validación usa los savestates privados ya preparados. `prepare-wild-escape` quedó inconcluso en una salida aislada porque el límite fijo de 940 frames se alcanzó antes del combate. La regeneración del fixture de referencia en un entorno nuevo queda pendiente. Tras integrar la fase 3.4 en `develop`, el siguiente paso es delimitar el contrato de sesiones y sincronización de la fase 4.
+La validación usa los savestates privados ya preparados. `prepare-wild-escape` quedó inconcluso en una salida aislada porque el límite fijo de 940 frames se alcanzó antes del combate. La regeneración del fixture de referencia en un entorno nuevo queda pendiente. La PR #9 integró la fase 3.4 en `develop`.
+
+## 4 Backend de salas
+
+### 4.1 Identidad de salas y participantes
+
+`apps/rooms/storage.py` permite crear una sala, registrar a su propietario, agregar participantes y recuperar la lista al reabrir la base. Cada pareja sala–jugador tiene un único espacio reservado para una partida. Los UUID identifican salas y jugadores, y los nombres sirven para mostrarlos. La misma identidad puede participar en varias salas sin que se mezclen sus registros.
+
+El almacén usa un SQLite propio. Una transacción registra la sala y su propietario, y una clave compuesta evita participantes duplicados. Los reintentos con los mismos UUID y datos devuelven el registro original. Los intentos de reutilizar un UUID con otros datos producen un error. Cada sala ocupa una fila y cada participante otra. Las consultas de miembros se limitan a la sala solicitada.
+
+Pasaron 142 pruebas Python y seis suites Lua en cada una de las dos versiones habituales. Seis pruebas Python nuevas verificaron reapertura, aislamiento entre salas, conflictos, rollback, cuatro reintentos concurrentes y rechazo de una base del tracker local. La prueba de concurrencia pasó en 30 repeticiones adicionales. Las pruebas de salas usan datos sintéticos con SQLite real.
+
+### 4.2 Vinculación y sincronización
+
+Una partida inscrita obtiene un UUID independiente de su nombre local. Se vincula al espacio de un jugador en la sala. El receptor acepta lotes v1 de hasta 64 hechos durables de inventario y contexto a partir del último cursor confirmado. Un reintento idéntico devuelve el cursor confirmado. Si cambia un hecho ya aceptado o el lote parte de una posición desconocida, se rechaza sin avanzar. El cursor de sala y la continuidad del emulador tienen registros independientes.
+
+Pasaron 147 pruebas Python, incluidas cinco nuevas de migración, aislamiento, reanudación, saltos de cursor y rollback, y las seis suites Lua en cada versión habitual. `wild-capture-resume --check-bridge` envió hechos de dos sesiones reales de Emerald a una base temporal de sala y verificó un reintento después de reabrirla. La sala conservó las dos sesiones de captura y sus respectivos cortes de transporte local. También pasaron las regresiones de captura al PC, progreso y derrota por TCP.
+
+En una prueba sintética de 16 lotes de 64 cortes, leer el diario, serializar el lote y guardarlo en la base de sala llevó una mediana de 1,49 ms por lote. El JSON compacto midió una mediana de 16.809 bytes por lote, sin tráfico de red. En el tracker, el diario contiene referencias y solo agrega filas para partidas inscritas.
+
+### 4.3 Transporte y acceso a salas
+
+El módulo `apps.rooms.server` expone una API HTTP en `127.0.0.1`. Cada jugador se identifica con una credencial emitida localmente. Solo los miembros pueden consultar una sala y sus eventos, y solo el propietario puede agregar jugadores. Los vínculos y los lotes se escriben en el espacio del jugador que presenta la credencial. El esquema de salas v3 guarda las huellas de los tokens y permite rotarlos sin cambiar la identidad o las partidas asociadas.
+
+Pasaron 151 pruebas Python y seis suites Lua en ambas versiones habituales. Cuatro pruebas nuevas cruzaron el protocolo HTTP y comprobaron permisos, escrituras por jugador, reintentos, rotación, límite de tamaño y migración. En `wild-capture-resume --check-bridge`, el servicio local rechazó el lote de un jugador ajeno y aceptó el reintento autorizado tras reiniciar. Los eventos de dos sesiones reales de Emerald llegaron a la base de sala mediante HTTP. También pasaron captura al PC, progreso y derrota por TCP.
+
+### 4.4 Cliente de sincronización y reconexión
+
+`--start` y `--resume` aceptan `--room UUID` para activar el cliente del tracker. El cliente abre SQLite en modo de solo lectura desde un hilo separado. Envía los lotes del diario y, al reconectar, vuelve a consultar el cursor confirmado por la sala. En reposo consulta el diario cada 0,5 s sin enviar peticiones HTTP. Si la API falla, los reintentos se espacian hasta un máximo de 15 s. La captura de mGBA sigue guardando en la base local durante todo el corte.
+
+Pasaron 155 pruebas Python y las seis suites Lua en ambas versiones habituales. Las pruebas nuevas verificaron ambas opciones de la CLI, una credencial ausente, una respuesta truncada y un acuse perdido después de confirmar una transacción. `wild-capture-resume --check-bridge` registró una segunda captura con el servicio detenido, observó el fallo HTTP real y verificó la recuperación de todos los eventos tras reiniciarlo. También pasaron las regresiones por TCP de captura al PC, progreso y derrota.
+
+### 4.5 Inventario, progreso y decisiones compartidas
+
+Cada miembro puede consultar por HTTP la última observación que publicó otro jugador de su sala. Incluye las especies y ranuras del equipo y el PC, el conteo de Pokémon con ubicación desconocida, las medallas, el estado de la Liga y hasta 16 hallazgos recientes por categoría. Los hallazgos conservan sus referencias al diario. Se indica si hay más resultados y el historial completo se conserva en el tracker local. El inventario y el progreso llevan la fecha de observación y la sala registra aparte cuándo recibió la vista.
+
+El cliente publica una vista compacta cuando el cursor de evidencia está confirmado y detecta un cambio en el diario o el último snapshot. Las comprobaciones de publicación se espacian dos segundos. El esquema de salas v4 conserva una sola vista por jugador, acepta reintentos idénticos y rechaza revisiones anteriores.
+
+Pasaron 159 pruebas Python y seis suites en cada versión de Lua. Con Emerald real, `wild-capture-resume --check-bridge` verificó el equipo, el PC, el progreso y una decisión de reobservación enlazada a la captura anterior tras una caída del servicio. También pasaron captura al PC, progreso, cruce del límite de nivel y derrota por TCP. Con 426 Pokémon sintéticos y ningún hallazgo, el JSON compacto ocupó 48.200 bytes. Leerlo y serializarlo tomó una mediana de 2,33 ms en 20 ejecuciones locales.
+
+### 4.6 Acceso seguro entre equipos
+
+La API publica `GET /` y `GET /health` para verificar que responde. La información de las salas conserva el acceso por credencial. El servidor acepta HTTPS en una interfaz privada específica con un certificado y su clave. El cliente comprueba la confianza en el certificado y el nombre o la IP del servicio. HTTP sigue disponible en loopback para desarrollo local.
+
+Pasaron 161 pruebas Python y seis suites en cada versión de Lua. `scripts/check_rooms_tls.py` validó dos trackers con bases y credenciales independientes mediante HTTPS en la misma máquina. Cada jugador consultó el progreso publicado por el otro. También se verificó el rechazo de un certificado sin confianza y el rechazo de una IP ausente del certificado. `wild-capture-resume --check-bridge` pasó como regresión de Emerald y la vista de sala. La guía explica cómo repetirlo en una LAN privada. La prueba en dos equipos físicos se completó después, durante la validación del flujo de salas.
+
+## 5 Interfaz de salas
+
+### 5.1 Vista web de una sala existente
+
+El servidor publica `/dashboard`. La página abre una sala con el UUID y el token de un miembro. Permite elegir un jugador y consultar su equipo, PC, medallas y decisiones recientes con sus referencias. Distingue la fecha observada de la fecha de publicación y muestra la última observación si se pierde la conexión. Se conserva el token solo en la memoria de la pestaña. La vista del jugador seleccionado se consulta cada cuatro segundos con la pestaña visible. El listado de participantes se carga al entrar.
+
+Pasaron 162 pruebas Python. Chrome verificó el ingreso, las pestañas de equipo, PC y reglas, el cambio a un jugador sin publicaciones, el ancho móvil y el borrado del token al salir. La prueba del navegador usó una sala temporal con datos sintéticos. Por separado, `wild-capture-resume --check-bridge` verificó que los hechos de Emerald siguieran llegando a la misma API que consulta el panel.
+
+### 5.2 Gestión de salas desde la interfaz
+
+El panel permite crear una sala con el token del jugador, agregar participantes desde la cuenta propietaria y compartir un enlace que contiene el UUID de la sala. El invitado entra con su propio token. La emisión de credenciales se hace desde la CLI local. El panel actualiza la lista después de agregar a alguien y permite recargarla manualmente.
+
+Pasaron 162 pruebas Python y la validación de sintaxis del JavaScript. Chrome creó una sala, agregó un jugador y entró desde el enlace como invitado. La prueba simuló perder la confirmación de creación después de guardarla y verificó que el reintento dejó exactamente una sala. El invitado vio la sala con su identidad y sin el control de alta de participantes.
+
+### Validación con dos equipos físicos
+
+El 11 de diciembre de 2026, el anfitrión publicó una captura de Emerald en una sala HTTPS. Desde el segundo ordenador, el invitado leyó ese inventario, vinculó su propia partida y publicó eventos y vistas de mGBA. El anfitrión consultó con su propia credencial el inventario y progreso del invitado y recibió HTTP 200. En la comprobación se registraron dos orígenes independientes y 15 hechos guardados, con inventario de equipo y PC separado por jugador.
+
+La primera conexión falló tras un cambio de IP del anfitrión. Actualizar el certificado, la dirección del servidor y el paquete del invitado recuperó el acceso sin cambiar la sala ni sus credenciales. La fase 6 queda para comprobar sesiones prolongadas, cortes y reanudación en dos equipos durante una partida real.
+
+### Prueba de recuperación en dos equipos
+
+El 11 de diciembre de 2026, se apagó durante 45 segundos el servicio HTTPS de la sala de prueba. El anfitrión guardó una captura durante el corte y publicó cinco eventos al restablecer la API. Su cursor pasó de 11 a 16 y el reenvío del mismo lote conservó el cursor. El invitado, cuyo primer registro precedió al corte por casi ocho minutos, se reconectó por HTTPS y publicó un evento de cierre del puente de mGBA que se había guardado durante el corte. Su cursor pasó de 50 a 51. La base conservó las dos fuentes por separado y sin duplicados entre los eventos recuperados.
+
+Al reconectar en la primera prueba, el invitado volvió a publicar primero su última vista anterior al corte. Con el servicio ya activo, recargó el script de mGBA y la sala recibió una inicialización nueva, una observación de progreso y un snapshot de inventario en el cursor 54. El ensayo local `wild-capture-resume --check-bridge` también aprobó.
+
+En la segunda prueba, ambos equipos mantuvieron el seguimiento durante un corte de 90 segundos. El anfitrión guardó una captura de prueba y publicó cinco eventos al volver la API, con avance del cursor de 21 a 26. El invitado guardó una captura real, un desmayo y una subida de nivel, entre otros hechos, y publicó los 15 eventos del corte, con avance de 54 a 69. Ambas capturas quedaron en el inventario compartido de sus jugadores. Se verificó el reintento idéntico del anfitrión y la ausencia de duplicados entre los eventos recuperados. Los intervalos de inventario inválido del invitado también se conservaron como eventos. Sigue pendiente un recorrido prolongado que abarque varias etapas de una partida.
+
+### Validación automatizada de progreso y reapertura
+
+El 11 de diciembre de 2026, `badge-progression --check-bridge` ejecutó los tramos de entrega de medallas de Roxanne y Brawly en Emerald BPEE rev. 0. La primera conexión registró en SQLite las máscaras `0 → 1 → 3`. Después de guardar un checkpoint temporal, reabrir el emulador y reanudar la partida local, la segunda conexión registró `3` una vez como nueva observación. Otro miembro de la sala aislada comprobó que la API entregaba el mismo historial que el tracker y que la última vista apuntaba al evento correcto en cada sesión. El cursor de la sala avanzó de 8 a 12.
+
+La prueba procesó 7.200 frames en unos 4,4 segundos de tiempo real. Los tramos de 600 frames con inventario estable no enviaron snapshots adicionales tras la estabilización. Esta medición corresponde a un inventario pequeño y una conexión local. El control sin entrega de la segunda medalla falló como se esperaba. También pasaron las regresiones `badge-progress` y `wild-capture-resume` con el puente, las 162 pruebas Python y seis suites en cada versión de Lua.
+
+La prueba usa una partida en una máquina, scripts de entrega de la ROM y una sala HTTP de loopback. Queda pendiente jugar una sesión prolongada entre los dos equipos físicos y comprobar capturas, reglas y progreso durante el recorrido normal y tras reabrir la misma partida.
+
+### Punto de partida del recorrido entre equipos
+
+Se retomó la misma sala piloto por HTTPS. Antes de comenzar el recorrido, el anfitrión tenía cursor 26 y el invitado cursor 72. Las dos vistas coincidían con sus respectivos cursores y mostraban cero medallas. Se guardó una referencia local del historial de ambos jugadores para comparar los eventos nuevos tras jugar y reabrir. El receptor del anfitrión quedó conectado a la sala a la espera de mGBA. La partida piloto del anfitrión tiene las reglas configurables desactivadas, así que los hallazgos de esas reglas requieren evidencia de una partida que las tenga activadas.
+
+Durante el juego en los dos equipos, los cursores avanzaron de 26 a 81 y de 72 a 158. Se verificaron dos capturas nuevas del anfitrión y una del invitado. Las tres quedaron confirmadas y visibles en sus respectivos inventarios. El historial previo permaneció intacto y las vistas alcanzaron sus cursores. Ambos trackers también registraron intervalos de inventario inválido durante la sesión. Las vistas todavía mostraban cero medallas. Siguen pendientes un cambio de etapa durante el juego normal y una reapertura controlada posterior.
+
+El invitado consiguió la Medalla Piedra durante el juego normal. La sala guardó el cambio a máscara `1` en la posición 342. Después registró el cierre de la conexión con mGBA en la posición 343 y la vista conservó la última medalla observada. El anfitrión seguía conectado y su vista conservó cero medallas en el cursor 266. Se guardó una referencia del historial y las identidades del inventario de cada jugador antes de reabrir.
+
+Al reabrir la partida del invitado, la sala recibió tres eventos nuevos y avanzó de 343 a 346. El último evento volvió a observar la Medalla Piedra en una sesión nueva y la vista apuntó a ese evento. Se verificaron la identidad persistente de la partida, los cinco Pokémon del inventario y el historial previo completo. La vista del anfitrión se mantuvo en el cursor 266 con cero medallas. Entre la verificación de capturas y la primera medalla, se registraron 80 intervalos de inventario inválido en el anfitrión y 77 en el invitado. Queda por determinar su causa y comprobar si coinciden con pérdidas de observación relevantes.
+
+### Diagnóstico de lecturas transitorias del equipo
+
+En el tramo de la sala piloto, los 157 avisos de inventario inválido estuvieron seguidos por una inicialización nueva. Los 32 resultados de encuentro del tramo abarcaron al menos uno de esos avisos. Treinta se clasificaron como `not_capture` y dos quedaron indeterminados por falta de evidencia del encuentro. Los mensajes históricos guardan el frame del aviso y carecen del detalle del lector, así que la causa de cada intervalo y la relación con esos dos resultados siguen abiertas.
+
+En mGBA headless, una traza pasiva sobre copias privadas reprodujo cinco lecturas con checksum inválido, repartidas entre huida, victoria de entrenador y cruce de límite de nivel. Cada una se recuperó en el siguiente frame. Tres muestras contenían las 12 palabras del frame anterior en claro. Otra mezclaba seis palabras cifradas con seis en claro. La quinta coincidía con 11 palabras previas en claro y el checksum de sus datos en claro era válido. Esto coincide con el descifrado y recifrado en memoria de Emerald. El bridge ahora escribe el motivo concreto en el log de mGBA. El protocolo y la escritura en SQLite siguen iguales.
+
+Pasaron 162 pruebas Python, seis suites por versión de Lua y siete escenarios de ROM con TCP y SQLite. El control `wild-capture-alternate-ot` conservó el resultado indeterminado cuando la lectura falló en el tramo de captura. El test sintético de inventario inválido confirma que un Pokémon observado con 0 PS después de un corte queda en el inventario, sin atribuir un desmayo al intervalo perdido. El siguiente paso es evaluar una lectura coherente en los frames transitorios que mantenga el rechazo de las estructuras parciales y los cortes reales.
+
+### Recuperación de lecturas del equipo
+
+En el puente compatible con Emerald BPEE rev. 0, el lector conserva la última estructura cifrada validada por slot, con un máximo de seis referencias. Si falla el checksum al descifrar, exige que la identidad, el checksum almacenado y los 48 bytes en claro coincidan exactamente con la referencia. Los PS, el nivel y las estadísticas siguen leyéndose del frame actual. Una lectura inválida o una discontinuidad detectada descarta la referencia. El lector del PC y el de oponentes conservan su validación anterior.
+
+La huida pasó de dos avisos de inventario inválido a cero y de cinco snapshots a tres. El cruce del límite de nivel pasó de un aviso a cero y de nueve snapshots a ocho, y conservó el registro de infracción. La victoria de entrenador mantuvo dos avisos y nueve snapshots. El control de captura con OT alterado siguió indeterminado y las interrupciones de mGBA conservaron sus avisos. Pasaron nueve escenarios de ROM con TCP y SQLite, 162 pruebas Python y siete suites en cada versión de Lua. La comparación midió snapshots, no el coste de CPU ni la latencia en LAN.
+
+Queda comprobar la frecuencia de avisos y las decisiones de reglas con esta versión en el piloto entre dos equipos.
+
+### Reglas compartidas y preparación del piloto actualizado
+
+`level-cap-crossing`, `wild-defeat` y `wild-escape-then-capture` con `--check-bridge` validaron tres decisiones producidas por Emerald en salas temporales. Un segundo miembro consultó la infracción de nivel 8→9, la exclusión que siguió vigente después de curar al Pokémon y la captura después de huir del primer encuentro de la zona. Las vistas coincidieron con SQLite y las referencias de cada decisión apuntaron al evento correspondiente en el historial sincronizado. Las pruebas se ejecutaron en HTTP de loopback. La regresión HTTPS de dos trackers, las 162 pruebas Python y siete suites por versión de Lua también pasaron.
+
+Para el piloto físico, se registraron los cursores iniciales 266 y 346 y una huella del historial de cada jugador. El paquete local de actualización contiene solo cuatro archivos Lua y permite reanudar ambas partidas con el lector nuevo. La frecuencia de avisos durante el juego normal todavía requiere combates observados con esta versión. Las partidas existentes del piloto dejan las reglas desactivadas.
+
+### Comparación del lector en dos equipos
+
+Tras reabrir mGBA con el lector actualizado, el anfitrión publicó nueve resultados de combate y ocho avisos de inventario inválido. El invitado publicó ocho resultados y once avisos. En los tramos anteriores hubo 17 resultados y 80 avisos del anfitrión, y 15 resultados y 77 avisos del invitado. Al cruzar los frames por sesión, 142 avisos del tramo anterior y 18 del nuevo coincidieron con un combate observado. Eso equivale a 4,44 y 1,06 avisos por combate, respectivamente. Son tramos de juego normal con combates distintos y duraciones que pueden variar.
+
+Los cursores avanzaron de 266 a 298 y de 346 a 382. Se comprobó que cada vista alcanzó su cursor, conservó su historial previo y volvió a observar sus medallas en una sesión nueva. El tramo actualizado también registró subidas de nivel en ambos equipos y un desmayo en el invitado. Quedan pendientes otro cambio de etapa y una decisión de reglas en una partida compartida con las reglas activadas.
+
+### Regla de nivel y dos medallas en la misma partida
+
+La primera versión de `rules-progression --check-bridge` partió de una copia del checkpoint de Oldale con el Pokémon preparado a un punto de experiencia del nivel 9. La victoria en Emerald completó el aumento de nivel. Los límites de prueba se configuraron en 8, 9 y 10 para las máscaras de medallas `0`, `1` y `3`. Los scripts nativos de Roxanne y Brawly otorgaron las medallas Piedra y Puño en la misma conexión de mGBA.
+
+La sala temporal y la sala separada del piloto HTTPS publicaron la misma infracción de nivel 8→9. La evidencia siguió vinculada a la etapa sin medallas después de que el progreso avanzara a la segunda medalla. En el piloto la vista alcanzó el cursor 10 y una consulta autenticada con el token del invitado recuperó la misma vista y los mismos hechos desde el anfitrión. Chrome automatizado confirmó que el invitado veía ambas medallas y la infracción en el panel. El vínculo y el cursor de la partida original del anfitrión se conservaron.
+
+Pasaron las 162 pruebas Python, siete suites en cada versión de Lua y las regresiones `badge-progress`, `badge-progression` y `level-cap-crossing` con el puente. El escenario se salta los combates de gimnasio. Queda pendiente observar esas transiciones y las reglas durante un recorrido normal con reglas activas.
+
+### Partida jugable con reglas activadas
+
+Se preparó una copia privada del guardado del anfitrión con nombre propio, una base de tracker separada y la sala «Partida piloto con reglas». Se activó muerte permanente y se fijaron límites de prueba de nivel 8 sin medallas y nivel 19 con la Medalla Piedra. El arranque de control en mGBA confirmó el inicio en Ruta 101 con un Pokémon de nivel 8 en el equipo. La sala recibió inventario y progreso hasta el cursor 4, con cero medallas y sin decisiones registradas todavía.
+
+La Mac cambió de IP durante la preparación. El tracker nuevo sincroniza con un servidor HTTPS de loopback que usa la base de salas existente. Esto permite jugar desde el anfitrión y conservar el historial de la nueva sala. La consulta desde el segundo equipo queda pendiente de probar en la LAN. También quedan pendientes el aumento de nivel y la medalla durante el juego normal.
+
+### Entrenamiento automatizado con experiencia normal
+
+La sesión manual no se conectó al receptor. Para evitar repetirla a mano, `natural-level-crossing --check-bridge` parte del checkpoint privado de Oldale y juega con entradas automatizadas. El Pokémon subió del nivel 8 al 9 tras cinco victorias en Ruta 101 sin ajustar la experiencia inicial. SQLite registró una infracción de límite 8 ligada al evento de nivel y otro miembro pudo consultarla en una sala temporal.
+
+`rules-progression --check-bridge` ahora reutiliza ese entrenamiento y ejecuta después las dos entregas nativas de medallas. La infracción permaneció asociada a la etapa sin medallas en la vista compartida. Pasaron los dos escenarios nuevos o ampliados, las regresiones `level-cap-crossing` y `badge-progression`, los once replays de `battle-suite`, las 162 pruebas Python y siete suites por versión de Lua. El control que detuvo el entrenamiento a los 4.000 frames falló como se esperaba. La partida manual se mantuvo separada. La prueba automatiza los combates de entrenamiento y aún omite los combates de gimnasio.
+
+### Combate completo contra Roxanne
+
+`python3 scripts/run_mgba_experiment.py roxanne-gym --check-bridge` parte de una copia del checkpoint privado de Oldale. La preparación de prueba sitúa al jugador frente a Roxanne con un Swampert de nivel 8 y Surf. Después de conectar el puente, el ensayo usa solo botones. Conserva la experiencia inicial, juega contra ambos Geodude y Nosepass y avanza el diálogo hasta que Emerald registra la victoria y entrega la Medalla Piedra y la MT.
+
+El tracker registró el aumento de nivel 8→9 durante el combate. Otro miembro de la sala temporal verificó que la infracción seguía asociada a la etapa sin medallas. Después de la entrega, la observación inicial de nivel 12 con el nuevo tope de prueba 10 generó una revisión. El control de 10.400 frames ganó el combate y falló como se esperaba al terminar antes de la entrega de la medalla.
+
+El escenario ejecutó 15.500 frames en 5,39 segundos de tiempo real con el puente y la sala local. También pasaron `natural-level-crossing`, `rules-progression`, `badge-progress` y `badge-progression` con el puente, las 162 pruebas Python y siete suites en cada versión de Lua. El trayecto previo a Rustboro y una sesión con reglas activas en la LAN siguen fuera de esta comprobación.
+
+### Publicación de Roxanne en el servidor piloto
+
+Se ejecutó el combate una vez más en una sala separada del servidor piloto. La sincronización empezó antes de conectar mGBA. Un cliente con la credencial del invitado observó por HTTPS el paso de cero a una medalla durante la repetición y consultó el mismo historial que SQLite hasta el cursor 20. Chrome automatizado confirmó que el panel mostraba la Medalla Piedra, la infracción de nivel 9 con límite 8 y la revisión de nivel 12 con límite 10.
+
+La publicación y la consulta anterior se ejecutaron desde la Mac anfitriona. La sala conserva la evidencia para que el segundo equipo pueda abrir el panel cuando esté disponible. La prueba física del acceso desde ese equipo sigue pendiente.
 
 ## Criterio de cierre del tracker
 
@@ -421,7 +585,7 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 3. La prueba de derrota de 3.3.1 verificó desmayo, curación y reapertura de SQLite. Siguen pendientes una prueba real del ciclo de traslados de inventario y la auditoría del historial completo.
 4. Validación de mapa filtrado en mGBA, partida activa y compatibilidad de ROM/revisión aún pendientes. Fuentes técnicas no sustituyen observación real.
 5. Obtener el nivel de los Pokémon del PC a partir de su experiencia y curva de crecimiento para completar la vista de inventario.
-6. Medidas reales de CPU/RAM/latencia, tráfico con PC lleno y escalabilidad multijugador pendientes. No optimizar agresivamente sin medir. No prometer anti-cheat invulnerable: un cliente controlado por jugador puede manipular datos.
+6. Quedan pendientes las mediciones de rendimiento con el PC lleno, la latencia LAN y la escalabilidad multijugador.
 
 ## Registro de avances (mantener actualizado)
 

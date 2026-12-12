@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sala · Nuzlocke Tracker</title>
+  <link rel="stylesheet" href="/dashboard/style.css">
+  <script defer src="/dashboard/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/dashboard"><span class="brand-icon" aria-hidden="true"></span>Nuzlocke Tracker</a>
+    <button class="quiet" id="leave" hidden type="button">Salir de la sala</button>
+  </header>
+  <main class="page">
+    <section class="login" id="access">
+      <h1>Abre tu sala</h1>
+      <p>Consulta el equipo, el progreso y las reglas de cada jugador.</p>
+      <div class="access-options" aria-label="Cómo abrir una sala">
+        <button type="button" data-mode="join" aria-pressed="true">Entrar a una sala</button>
+        <button type="button" data-mode="create" aria-pressed="false">Crear sala</button>
+      </div>
+      <form id="entry">
+        <fieldset id="join-fields">
+          <label for="room">ID de la sala</label>
+          <input id="room" required autocapitalize="none" spellcheck="false" placeholder="UUID de la sala">
+        </fieldset>
+        <fieldset id="create-fields" hidden disabled>
+          <label for="new-room">Nombre de la sala</label>
+          <input id="new-room" required maxlength="64" placeholder="Ruta 101">
+          <label for="display-name">Tu nombre de jugador</label>
+          <input id="display-name" required maxlength="64" autocomplete="nickname" placeholder="Cómo te verán en la sala">
+        </fieldset>
+        <label for="token">Token de jugador</label>
+        <input id="token" type="password" required autocomplete="off" spellcheck="false" placeholder="Tu token de acceso">
+        <button class="primary" id="entry-submit" type="submit">Abrir sala</button>
+        <p class="feedback" id="access-feedback" role="alert"></p>
+      </form>
+    </section>
+
+    <section id="dashboard" hidden aria-labelledby="room-name" class="dashboard">
+      <div class="room-heading">
+        <div><p class="eyebrow">Sala</p><h1 id="room-name"></h1></div>
+        <button class="quiet" id="refresh" type="button">Actualizar sala</button>
+      </div>
+      <details class="share panel" id="share">
+        <summary>Compartir sala</summary>
+        <label for="room-link">Enlace de la sala</label>
+        <div class="share-row">
+          <input id="room-link" readonly spellcheck="false">
+          <button class="quiet" id="copy-room-link" type="button">Copiar enlace</button>
+        </div>
+        <p class="muted">Cada jugador entra con su propio token.</p>
+        <p class="feedback" id="share-feedback" role="status"></p>
+      </details>
+      <p class="feedback" id="room-feedback" role="status"></p>
+      <div class="room-layout">
+        <aside class="panel players">
+          <h2>Jugadores</h2>
+          <nav id="players" aria-label="Jugadores de la sala"></nav>
+          <details id="manage-members" hidden>
+            <summary>Agregar jugador</summary>
+            <form id="add-member">
+              <label for="member-id">ID de jugador</label>
+              <input id="member-id" required autocapitalize="none" spellcheck="false" placeholder="UUID del jugador">
+              <label for="member-name">Nombre en la sala</label>
+              <input id="member-name" required maxlength="64">
+              <button class="primary" type="submit">Agregar</button>
+              <p class="feedback" id="member-feedback" role="status"></p>
+            </form>
+          </details>
+        </aside>
+        <div class="player-view">
+          <div id="view-state" class="feedback" role="status"></div>
+          <div id="observation" hidden>
+            <section class="panel progress" aria-labelledby="player-name">
+              <h2 id="player-name"></h2>
+              <div id="progress"></div>
+              <p id="received" class="muted timestamp"></p>
+            </section>
+            <section class="panel collection" aria-label="Inventario y reglas">
+              <div class="tabs" aria-label="Vista del jugador">
+                <button type="button" data-section="party" aria-pressed="true">Equipo</button>
+                <button type="button" data-section="box" aria-pressed="false">PC</button>
+                <button type="button" data-section="review" aria-pressed="false">Reglas</button>
+              </div>
+              <div id="details" class="details"></div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

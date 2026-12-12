@@ -2,9 +2,10 @@
 
 import argparse
 import json
+import os
 import socket
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from copy import copy, deepcopy
 import sqlite3
 from datetime import datetime
@@ -17,6 +18,8 @@ if __package__:
     from .game_context import progress_event, validate_context
     from .inventory_events import InventoryEventDetector
     from .level_caps import LevelCapObserver, load_level_caps
+    from .room_client import DEFAULT_ROOM_URL, RoomClient, background_sync
+    from .room_sync import enroll_run
     from .rule_review import report_rule_review
     from .storage import TrackerStorage
 else:
@@ -25,6 +28,8 @@ else:
     from game_context import progress_event, validate_context
     from inventory_events import InventoryEventDetector
     from level_caps import LevelCapObserver, load_level_caps
+    from room_client import DEFAULT_ROOM_URL, RoomClient, background_sync
+    from room_sync import enroll_run
     from rule_review import report_rule_review
     from storage import TrackerStorage
 
@@ -403,8 +408,24 @@ def main():
                         help="Configure capture zones for a persistent inventory run from a JSON file")
     parser.add_argument("--level-caps", type=Path, metavar="FILE",
                         help="Configure stage level caps for a persistent inventory run from a JSON file")
+    parser.add_argument("--room", metavar="UUID", help="Sync a new or resumed inventory run to a room")
+    parser.add_argument("--room-url", metavar="URL", help=f"Room service URL (default: {DEFAULT_ROOM_URL})")
+    parser.add_argument("--room-ca", type=Path, metavar="PEM", help="Trust a private CA for this room's HTTPS endpoint")
     args = parser.parse_args()
     has_rule_options = args.permadeath or args.capture_zones is not None or args.level_caps is not None
+    room_client = None
+    if args.room is not None:
+        if args.start is None and args.resume is None:
+            parser.error("--room requires --start or --resume")
+        try:
+            room_client = RoomClient(args.room_url or DEFAULT_ROOM_URL, args.room, os.getenv("NUZLOCKE_ROOM_TOKEN"),
+                                     cafile=args.room_ca)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    elif args.room_url is not None:
+        parser.error("--room-url requires --room")
+    elif args.room_ca is not None:
+        parser.error("--room-ca requires --room")
     if args.inspect is not None or args.review is not None:
         action, run_id, report = (("inspect", args.inspect, report_saved_observations) if args.inspect is not None
                                   else ("review", args.review, report_rule_review))
@@ -472,10 +493,14 @@ def main():
         except (OSError, sqlite3.Error, ValueError) as error:
             parser.error(str(error))
         with closing(storage):
+            sync = nullcontext()
             try:
                 if run_mode == "open_or_create":
                     storage.configure_rules(**rules)
-            except ValueError as error:
+                if room_client is not None:
+                    source_id = enroll_run(storage)
+                    sync = background_sync(args.database, run_id, storage.game_code, source_id, room_client)
+            except (ValueError, sqlite3.Error) as error:
                 parser.error(str(error))
             if capture_zones is not None:
                 print("[RULE] Capture zones enabled for this run", flush=True)
@@ -488,7 +513,8 @@ def main():
             print(f"[INFO] Database: {args.database}", flush=True)
             if run_mode != "open_or_create":
                 report_local_run(storage)
-            serve(INVENTORY_PORT, lambda connection: handle_inventory_connection(connection, storage))
+            with sync:
+                serve(INVENTORY_PORT, lambda connection: handle_inventory_connection(connection, storage))
         return
 
     if not run_id:

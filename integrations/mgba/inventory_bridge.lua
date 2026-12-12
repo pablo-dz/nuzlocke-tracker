@@ -1,7 +1,7 @@
 -- Nuzlocke Tracker
 -- Inventory v2 and game context v3 over one local connection.
 
-local party_reader = require("games.emerald.party")
+local party = require("games.emerald.party")
 local emerald = require("games.emerald.inventory")
 local json = require("lib.json")
 
@@ -11,6 +11,7 @@ local SCAN_INTERVAL = 30
 local STATS_INTERVAL = 600
 
 local context
+local party_reader = party
 local sequence = 0
 local frames_since_scan = SCAN_INTERVAL
 local previous_party = nil
@@ -58,6 +59,7 @@ end
 
 if require("games.emerald.battle").supports(emu) then
     context = require("context_bridge").new(emu, send_message)
+    party_reader = party.new(emu)
 end
 
 local function forget_inventory()
@@ -68,6 +70,7 @@ end
 local function report_invalid(err)
     if context and previous_error == nil then
         context.inventory_invalid()
+        party_reader.reset()
         forget_inventory()
     end
     invalid_reads = invalid_reads + 1
@@ -122,10 +125,11 @@ local function scan_inventory(party, party_json)
 end
 
 local function sample_inventory(gap, progress_baseline)
+    if gap then party_reader.reset() end
     if gap or progress_baseline then forget_inventory() end
-    local party = party_reader.read_party()
+    local party, party_error = party_reader.read_party()
     if not party then
-        report_invalid("Invalid party reading")
+        report_invalid(party_error)
         return false
     end
     local party_json = json.encode(party)
@@ -166,6 +170,7 @@ if context then
     nuzlocke_inventory_interrupt = function(reason)
         if connected then
             context.interrupt(reason or "savestate_loaded")
+            party_reader.reset()
             forget_inventory()
         end
     end
