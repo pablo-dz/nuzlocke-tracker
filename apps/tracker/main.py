@@ -24,6 +24,7 @@ if __package__:
     from .inventory_events import InventoryEventDetector
     from .level_caps import LevelCapObserver, load_level_caps
     from .room_client import DEFAULT_ROOM_URL, RoomClient, background_sync
+    from .room_credentials import ACCOUNT, credential_service, native_store
     from .room_sync import enroll_run
     from .rule_review import report_rule_review
     from .storage import TrackerStorage
@@ -35,6 +36,7 @@ else:
     from inventory_events import InventoryEventDetector
     from level_caps import LevelCapObserver, load_level_caps
     from room_client import DEFAULT_ROOM_URL, RoomClient, background_sync
+    from room_credentials import ACCOUNT, credential_service, native_store
     from room_sync import enroll_run
     from rule_review import report_rule_review
     from storage import TrackerStorage
@@ -76,9 +78,9 @@ def parse_room_link(link):
     return f"{endpoint.scheme}://{endpoint.netloc}", room_id
 
 
-def read_room_token(origin):
+def read_room_token(origin, *, use_environment=True):
     """Keep credentials out of command arguments and never echo a typed token."""
-    token = os.getenv("NUZLOCKE_ROOM_TOKEN")
+    token = os.getenv("NUZLOCKE_ROOM_TOKEN") if use_environment else None
     if token or not sys.stdin.isatty():
         return token
     with warnings.catch_warnings():
@@ -487,7 +489,12 @@ def main():
     room_action.add_argument("--room-link", metavar="URL", help="Use the invitation link copied from the room dashboard")
     parser.add_argument("--room-url", metavar="URL", help=f"Room service URL (default: {DEFAULT_ROOM_URL})")
     parser.add_argument("--room-ca", type=Path, metavar="PEM", help="Trust a private CA for this room's HTTPS endpoint")
+    parser.add_argument("--remember-token", action="store_true",
+                        help="Enter or replace a token in the native credential vault (requires --room-link)")
     args = parser.parse_args()
+    if args.remember_token and args.room_link is None:
+        parser.error("--remember-token requires --room-link")
+    credential_store = credential_key = token_to_save = None
     has_rule_options = args.permadeath or args.capture_zones is not None or args.level_caps is not None
     room_client = None
     if args.room_link is not None:
@@ -502,7 +509,27 @@ def main():
             parser.error("--room requires --start or --resume")
         try:
             origin = args.room_url or DEFAULT_ROOM_URL
-            token = read_room_token(origin) if args.room_link is not None else os.getenv("NUZLOCKE_ROOM_TOKEN")
+            token = os.getenv("NUZLOCKE_ROOM_TOKEN")
+            if args.room_link is not None and (args.remember_token or not token):
+                if args.remember_token and not sys.stdin.isatty():
+                    raise ValueError("--remember-token requires an interactive terminal")
+                if sys.stdin.isatty():
+                    credential_store = native_store()
+                    credential_key = credential_service(origin, args.room, args.database,
+                                                        args.start if args.start is not None else args.resume)
+                if args.remember_token:
+                    if credential_store is None:
+                        raise ValueError("Native credential vault unavailable; install optional keyring on macOS or Windows")
+                    token = read_room_token(origin, use_environment=False)
+                    token_to_save = token
+                else:
+                    if credential_store is not None:
+                        try:
+                            token = credential_store.get_password(credential_key, ACCOUNT)
+                        except Exception:
+                            print("[INFO] Saved credential unavailable; enter your token instead.", flush=True)
+                    if not token:
+                        token = read_room_token(origin)
             room_client = RoomClient(origin, args.room, token, cafile=args.room_ca)
         except (OSError, ValueError) as error:
             parser.error(str(error))
@@ -593,6 +620,13 @@ def main():
                     sync = background_sync(args.database, run_id, storage.game_code, source_id, room_client)
             except (ValueError, sqlite3.Error) as error:
                 parser.error(str(error))
+            if token_to_save is not None:
+                try:
+                    credential_store.set_password(credential_key, ACCOUNT, token_to_save)
+                except Exception:
+                    print("[INFO] Could not save the credential; it will be needed next time.", flush=True)
+                else:
+                    print("[INFO] Room token saved in the native credential vault.", flush=True)
             if capture_zones is not None:
                 print("[RULE] Capture zones enabled for this run", flush=True)
             if args.permadeath:

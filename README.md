@@ -66,6 +66,31 @@ python3 apps/tracker/main.py --start mi-partida --room-link 'PEGA_AQUI_EL_ENLACE
 
 El tracker pedirá tu token de jugador en la terminal sin mostrarlo al escribir. No hace falta separar el UUID de la sala ni preparar una variable de entorno. Carga el script de mGBA como antes. Si la partida ya existe, usa `--resume mi-partida` en lugar de `--start mi-partida`. Para HTTPS con una CA privada, conserva `--room-ca RUTA_AL_CERTIFICADO`. Los tokens y el alta de participantes siguen bajo el control del operador de la sala.
 
+### Recordar el token (opcional)
+
+En macOS y Windows puedes guardar el token en el almacén seguro del sistema. Si quieres habilitar esta opción, instala la dependencia opcional en el mismo Python que ejecuta el tracker:
+
+En macOS, desde la raíz del repositorio:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install keyring
+```
+
+El almacén nativo de este tracker solo se admite en macOS y Windows. En Windows (PowerShell), puedes preparar el entorno sin activar scripts:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install keyring
+```
+
+Usa el Python de ese entorno para ejecutar el tracker (en macOS, `python` tras activarlo o `.venv/bin/python`; en Windows, `.\.venv\Scripts\python.exe`). No instales paquetes globalmente ni fuerces la instalación de Homebrew con `--break-system-packages`. El entorno `.venv` está excluido de Git.
+
+Añade `--remember-token` a tu comando `--start` o `--resume` con `--room-link`. Introduce el token cuando se solicite. En las siguientes conexiones interactivas a la misma sala y partida, omite `--remember-token` para reutilizarlo. Si la credencial se reemplazó, vuelve a usar `--remember-token`. Si habías definido `NUZLOCKE_ROOM_TOKEN`, elimínala antes de reutilizar la credencial guardada; esa variable tiene prioridad salvo al guardar o reemplazar explícitamente.
+
+El token no se guarda en la base de datos ni en archivos del repositorio. Puedes eliminarlo desde el gestor de credenciales del sistema (entradas con prefijo `Nuzlocke Tracker:`). El navegador sigue solicitando su propio token; utiliza la misma credencial vigente. Sin la dependencia opcional, el flujo anterior funciona igual.
+
 Si el panel no carga, comprueba [el estado de la API](http://127.0.0.1:8770/health). El servicio activo responde con `"status":"ok"`.
 
 **Validado hasta ahora.** Dos equipos compartieron capturas y recuperaron los eventos guardados durante un corte de red. En una partida real, la primera medalla apareció en la sala y el tracker la volvió a leer al reabrir el juego. Queda validar más etapas y reglas durante una partida compartida. [Avance del proyecto](docs/ROADMAP.md)
