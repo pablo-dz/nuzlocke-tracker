@@ -1,5 +1,7 @@
 """Game-specific data catalog."""
 
+from bisect import bisect_right
+from functools import lru_cache
 import json
 from pathlib import Path
 
@@ -67,6 +69,15 @@ class GameCatalog:
 
         return self.lookup("abilities", identifier)
 
+    def boxed_level(self, species, experience):
+        """Derive the level of a known species from its stored experience."""
+        if type(experience) is not int or not 1 <= experience <= 0xFFFFFFFF:
+            return None
+        curve = self.data["species_growth_rates"].get(str(species))
+        if curve is None:
+            return None
+        return bisect_right(self.data["experience_thresholds"][curve], experience)
+
     def pokemon_ability(self, species, slot):
 
         abilities = self.data["species_abilities"].get(
@@ -79,3 +90,9 @@ class GameCatalog:
         identifier = abilities[slot - 1]
 
         return self.ability_name(identifier)
+
+
+@lru_cache(maxsize=None)
+def get_catalog(game_code):
+    """Load and cache a game-specific catalog."""
+    return GameCatalog(game_code)

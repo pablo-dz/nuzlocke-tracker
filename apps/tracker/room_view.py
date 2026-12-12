@@ -2,6 +2,11 @@
 
 import json
 
+if __package__:
+    from .catalog import SUPPORTED_GAMES, get_catalog
+else:
+    from catalog import SUPPORTED_GAMES, get_catalog
+
 
 REVIEW_LIMIT = 16
 
@@ -37,6 +42,7 @@ def read_room_view(storage, position, last_key):
         inventory = None
         if checkpoint:
             session, sequence, observed_at, metadata = checkpoint
+            catalog = get_catalog(storage.game_code) if storage.game_code in SUPPORTED_GAMES else None
             items = []
             unknown = 0
             for identity, species, kind, box, slot, raw in storage.db.execute("""
@@ -48,8 +54,12 @@ def read_room_view(storage, position, last_key):
                     unknown += 1
                     continue
                 pokemon = json.loads(raw)
+                is_egg = pokemon.get("is_egg", False)
+                level = pokemon.get("level")
+                if kind == "box" and catalog is not None and not is_egg:
+                    level = catalog.boxed_level(species, pokemon.get("experience"))
                 items.append(dict(pokemon_id=identity, species=species, location=kind, box=box, slot=slot,
-                                  level=pokemon.get("level"), is_egg=pokemon.get("is_egg", False)))
+                                  level=level, is_egg=is_egg))
             inventory = dict(session_id=session, sequence=sequence, observed_at=observed_at,
                              box_observed=json.loads(metadata)["schema_version"] == 2, items=items, unknown_count=unknown)
         progress = storage.get_progress()

@@ -75,6 +75,33 @@ class RoomViewTests(unittest.TestCase):
         self.assertEqual(len(self.tracker.get_rule_review()[-1]), REVIEW_LIMIT + 2)
         self.rooms.publish_view(self.room, self.player, view)
 
+    def test_box_levels_enrich_a_persisted_view_without_changing_its_observation_revision(self):
+        missing_exp = mon(pid=4, box=1, slot=3)
+        del missing_exp["experience"]
+        self.tracker.record(self.session, snapshot(1, [mon(level=9)], [
+            mon(pid=2, box=1), mon(pid=3, box=1, slot=2, is_egg=True), missing_exp,
+        ]), [])
+        position = self.rooms.apply_batch(self.room, self.player, read_batch(self.tracker, 0))
+        _, current = self.view(position)
+        current_items = current["inventory"]["items"]
+        self.assertEqual({item["slot"]: item["level"] for item in current_items if item["location"] == "box"},
+                         {1: 8, 2: None, 3: None})
+        self.assertEqual(next(item["level"] for item in current_items if item["location"] == "party"), 9)
+        self.assertNotIn("level", self.tracker.get_checkpoint()["storage"][0])
+
+        old = deepcopy(current)
+        next(item for item in old["inventory"]["items"] if item["level"] == 8)["level"] = None
+        received_at = self.rooms.publish_view(self.room, self.player, old)
+        self.assertEqual(self.rooms.publish_view(self.room, self.player, current), received_at)
+        self.assertEqual(self.rooms.publish_view(self.room, self.player, old), received_at)
+        self.assertEqual(self.rooms.get_view(self.room, self.player)["observation"]["inventory"], current["inventory"])
+
+        for location in ("box", "party"):
+            changed = deepcopy(current)
+            next(item for item in changed["inventory"]["items"] if item["location"] == location)["level"] = 10
+            with self.assertRaises(ViewConflict):
+                self.rooms.publish_view(self.room, self.player, changed)
+
     def test_inventory_validation_preserves_shared_view_and_source_binding(self):
         self.tracker.record(self.session, snapshot(1, [mon()]), [])
         _, current = self.view(0)

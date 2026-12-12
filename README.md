@@ -30,7 +30,7 @@ Si `.local` está oculta en el selector de archivos de macOS, pulsa `⌘ + ⇧ +
 
 ### 3. Mira lo que registró
 
-Desde otra terminal en la carpeta del repositorio, consulta el último equipo, PC y progreso guardados.
+Desde otra terminal en la carpeta del repositorio, consulta el último equipo, PC y progreso guardados. El nivel de los Pokémon del PC también aparece cuando se puede calcular con su experiencia guardada.
 
 ```sh
 python3 apps/tracker/main.py --inspect mi-partida

@@ -10,7 +10,7 @@ import sqlite3
 from uuid import UUID
 
 from .sync import batch_records, cursor, decode_record
-from .view import ViewConflict, view_record
+from .view import ViewConflict, merge_box_levels, view_record
 
 
 SCHEMA_VERSION = 4
@@ -316,9 +316,14 @@ class RoomStore:
             previous = self.db.execute("SELECT position,snapshot_sequence,received_at,body FROM room_views "
                                        "WHERE room_id=? AND player_id=?", key).fetchone()
             if previous is not None:
-                if (position, sequence, body) == (previous[0], previous[1], previous[3]):
+                if (position, sequence) == previous[:2]:
+                    if body != previous[3]:
+                        body = merge_box_levels(previous[3], body)
+                        if body != previous[3]:
+                            self.db.execute("UPDATE room_views SET body=? WHERE room_id=? AND player_id=?",
+                                            (body, *key))
                     return previous[2]
-                if (position, sequence) <= previous[:2]:
+                if (position, sequence) < previous[:2]:
                     raise ViewConflict("View does not advance the observation revision")
             received_at = _utc_now()
             self.db.execute("""INSERT INTO room_views VALUES (?,?,?,?,?,?)

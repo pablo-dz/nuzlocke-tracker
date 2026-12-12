@@ -9,10 +9,10 @@ from contextlib import closing, nullcontext
 from copy import copy, deepcopy
 import sqlite3
 from datetime import datetime
-from functools import lru_cache
 from pathlib import Path
 
 if __package__:
+    from .catalog import get_catalog
     from .capture_zones import load_capture_zones
     from .events import PartyEventDetector
     from .game_context import progress_event, validate_context
@@ -23,6 +23,7 @@ if __package__:
     from .rule_review import report_rule_review
     from .storage import TrackerStorage
 else:
+    from catalog import get_catalog
     from capture_zones import load_capture_zones
     from events import PartyEventDetector
     from game_context import progress_event, validate_context
@@ -42,16 +43,6 @@ MAX_CONTEXT_MESSAGE_SIZE = 4096
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATABASE_PATH = PROJECT_ROOT / ".local" / "tracker.sqlite3"
-
-
-@lru_cache(maxsize=None)
-def get_catalog(game_code):
-    """Load and cache a game-specific catalog."""
-    if __package__:
-        from .catalog import GameCatalog
-    else:
-        from catalog import GameCatalog
-    return GameCatalog(game_code)
 
 
 def process_snapshot(message):
@@ -376,7 +367,10 @@ def report_saved_observations(storage):
                 name = catalog.species_name(pokemon["species"])
                 if pokemon.get("is_egg"):
                     name = f"Egg ({name})"
-                detail = f" | Level {pokemon['level']}" if "level" in pokemon else ""
+                level = pokemon.get("level")
+                if kind == "box" and not pokemon.get("is_egg"):
+                    level = catalog.boxed_level(pokemon["species"], pokemon.get("experience"))
+                detail = f" | Level {level}" if level is not None else ""
                 last_location = format_location(entry["last_known_location"])
                 where = f"last known {last_location}" if kind == "unknown" else last_location
                 print(f"  {where} | {name} [{entry['pokemon_id']}]{detail} | Seen: {entry['last_seen_at']}")

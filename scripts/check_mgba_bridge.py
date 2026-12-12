@@ -184,7 +184,9 @@ def verify(database, scenario):
             print("Capture opportunity verified:", opportunity["status"], flush=True)
     if scenario == "wild-capture-to-pc":
         box = result["location"]
-        check_cli(database, "--inspect", f"box {box['box']}, slot {box['slot']} | ", f"[{identity}]")
+        opponent, = result["battle"]["encounter"]["opponents"]
+        check_cli(database, "--inspect", f"box {box['box']}, slot {box['slot']} | ",
+                  f"[{identity}] | Level {opponent['level']}")
     if scenario == "badge-progress":
         check_cli(database, "--inspect", "Saved progress at ", "Badges: 0/8 (mask 0x00) | League cleared: no")
     review = {
@@ -198,12 +200,12 @@ def verify(database, scenario):
     }
     if scenario in review:
         check_cli(database, "--review", *review[scenario])
-    if scenario in SHARED_RULES or scenario == "roxanne-gym":
-        verify_shared_rule(database, scenario)
+    if scenario in SHARED_RULES or scenario in {"roxanne-gym", "wild-capture-to-pc"}:
+        verify_shared_view(database, scenario)
     print(f"TCP + SQLite verified for {scenario} ({len(events)} durable context events)", flush=True)
 
 
-def verify_shared_rule(database, scenario):
+def verify_shared_view(database, scenario):
     room_id, player_id, observer_id = (str(uuid4()) for _ in range(3))
     room_db = database.with_name("rules-room.sqlite3")
     path = f"/v1/rooms/{room_id}"
@@ -228,6 +230,14 @@ def verify_shared_rule(database, scenario):
     assert view == expected_view and facts == journal
     if scenario == "roxanne-gym":
         check_roxanne_progression(view, facts)
+        return
+    if scenario == "wild-capture-to-pc":
+        capture, = (fact for fact in facts if fact["kind"] == "encounter_result")
+        opponent, = capture["payload"]["battle"]["encounter"]["opponents"]
+        boxed, = (item for item in view["inventory"]["items"] if item["pokemon_id"] == capture["pokemon_id"])
+        assert (boxed["location"], boxed["species"], boxed["level"]) == (
+            "box", opponent["species"], opponent["level"]), (boxed, opponent)
+        print(f"Room member verified the captured Pokémon's PC level ({boxed['level']})", flush=True)
         return
     category, sequence_field, kind = SHARED_RULES[scenario]
     decision, = view["review"][category]["items"]
