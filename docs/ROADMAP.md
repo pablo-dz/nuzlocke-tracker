@@ -1,14 +1,14 @@
 # Nuzlocke Tracker — roadmap y continuidad
 
-Último estado verificado en la terminal del propietario (12 de diciembre de 2026): `develop` y `origin/develop` en `a21d696`, PR #17 fusionada con el commit `abbd7f9` y las PR #16 y #15 en su historial. Después se creó `feature/simplify-rule-configuration` y se aplicó el parche de 5.6. La copia de trabajo se reconstruyó con el ZIP de `9688a3a` y los nueve parches de 5.3 a 5.7; no incluye el historial real del repositorio. La auditoría anterior de la PR #12 queda como evidencia histórica.
+Último estado verificado en la terminal del propietario (12 de diciembre de 2026): `develop` y `origin/develop` en `41f903b`, PR #19 fusionada con el commit `c4bba37` y PR #18 (`9490b87`) en su historial; árbol local limpio. El ZIP `nuzlocke-tracker-phase6.zip` tiene como comentario el hash completo `41f903b6117ae972fda2d5d96677beca32ea52d0`. Se trabaja sobre su contenido exportado, sin historial Git real ni archivos privados. La auditoría anterior de la PR #12 queda como evidencia histórica.
 
 ## Prioridades del producto
 
 | Etapa | Objetivo | Estado |
 |---|---|---|
 | Núcleo Emerald | Seguimiento automático, reglas y persistencia | Implementado en los escenarios validados |
-| Experiencia de uso | Inicio, configuración y salas fáciles de utilizar | Prioridad actual (fase 5) |
-| Uso real | Jugar partidas y corregir los problemas observados | Pendiente de ampliar (fase 6) |
+| Experiencia de uso | Inicio, configuración y salas fáciles de utilizar | Fase 5 integrada; arranque en macOS confirmado, Windows pendiente |
+| Uso real | Jugar partidas y corregir los problemas observados | Prioridad actual (fase 6) |
 | Pokémon X | Evaluar soporte para otro juego después de Emerald | Futuro |
 | PvP | Integración con Showdown tras completar el tracker | Futuro |
 
@@ -16,7 +16,7 @@ La automatización del gameplay solo sirve para reducir trabajo manual en prueba
 
 ## Próximo paso
 
-**5.7 — Primera interfaz gráfica.** Validación funcional del lanzador en Linux y macOS completada según las pruebas automatizadas y las confirmaciones manuales del propietario. Pendiente consolidación en Git y comprobación de la ascendencia de 5.6. El siguiente objetivo propuesto es preparar una prueba multijugador real de Emerald (fase 6), incluyendo una instalación reproducible para los participantes y validación en Windows; el empaquetado y la emisión gráfica de credenciales siguen fuera de 5.7.
+**6.1.1 — Arranque e instalación desde código fuente.** Arranque confirmado en el entorno macOS existente del propietario; pendiente consolidación en Git. Windows nativo y preparación desde una descarga limpia en macOS/Windows siguen pendientes de validar antes de distribuir a jugadores. El siguiente objetivo propuesto es 6.1.2 (alta de jugadores y salas), seguido de 6.1.3 (conectividad segura), 6.2 (partida compartida real) y 6.3 (correcciones y cierre del MVP).
 
 ## Estado por fases
 
@@ -52,15 +52,20 @@ La automatización del gameplay solo sirve para reducir trabajo manual en prueba
 | 4.4 | Cliente de sincronización y reconexión del tracker | Validado con una captura real durante una caída de la API y recuperación posterior |
 | 4.5 | Inventario, progreso y decisiones compartidas | Vista por jugador validada por HTTP con datos de Emerald, incluida la ranura final de un movimiento entre cajas |
 | 4.6 | Acceso seguro entre equipos y validación de salas | Validado por HTTPS con dos equipos físicos y dos partidas de Emerald |
-| 5 | Interfaz del tracker y experiencia multijugador | En curso |
+| 5 | Interfaz del tracker y experiencia multijugador | Integrada en develop (PR #19); Windows pendiente |
 | 5.1 | Vista web de una sala existente | Validada en Chrome de escritorio y a ancho móvil con la API local |
 | 5.2 | Crear salas y gestionar participantes desde la interfaz | Creación, alta y acceso por enlace validados en Chrome |
 | 5.3 | Inicio simplificado del tracker | Validado con inicio y reanudación en mGBA real, 176 tests Python y 10 suites Lua (memoria simulada). PR #15 fusionada (`b185f76`) |
 | 5.4 | Conexión a salas mediante enlace de invitación | Flujo principal validado en macOS y sala local según el propietario; 182 tests Python aprobados. PR #16 fusionada (`92e92fd`) |
 | 5.5 | Recordar credenciales de sala | Validado con llavero real en macOS y autenticación en sala local; 189 tests Python. PR #17 fusionada (`a21d696`); Windows pendiente |
-| 5.6 | Configuración simplificada de reglas | 193 tests Python y arranque/reanudación del receptor local en Linux y macOS; pendiente consolidación |
-| 5.7 | Primera interfaz gráfica del jugador | 199 tests Python en Linux; flujo de ventana validado con socket simulado en Linux y con mGBA, sala local y llavero real en macOS según el propietario; merge pendiente |
+| 5.6 | Configuración simplificada de reglas | 193 tests Python y arranque/reanudación del receptor local en Linux y macOS; PR #18 fusionada (`9490b87`) |
+| 5.7 | Primera interfaz gráfica del jugador | 199 tests Python en Linux y macOS; flujo de ventana validado con socket simulado en Linux y con mGBA, sala local y llavero real en macOS según el propietario; PR #19 fusionada (`41f903b`) |
 | 6 | Validación de extremo a extremo del tracker | Oldale → Medalla Piedra y reanudación validados con reglas activas en mGBA headless y una sala local. Recorrido largo por LAN aplazado |
+| 6.1.1 | Arranque reproducible desde código fuente | 206 tests Python en Linux, arranque bajo Xvfb y confirmación manual de arranque en macOS; Windows/instalación limpia pendientes; merge pendiente |
+| 6.1.2 | Alta de jugadores y salas | Propuesto |
+| 6.1.3 | Conectividad segura desde distintas redes | Propuesto |
+| 6.2 | Partida compartida real | Pendiente |
+| 6.3 | Correcciones y cierre del MVP | Pendiente |
 
 ## Estado verificado del repositorio
 
@@ -842,3 +847,7 @@ Tras validar el tracker se evaluará el PvP con Pokémon Showdown restringido al
 - 2026-12-12. Subfase 5.7: el propietario pidió continuar tras autorizar la integración de 5.6, sin compartir el log del merge; no se presume verificada la ascendencia. Se reconstruyó el árbol con los ocho parches de 5.3 a 5.6 sobre el ZIP de `9688a3a`; no se obtuvo un clon del remoto. Antes del cambio pasaron 193 tests Python. Se añadió un lanzador Tkinter para crear, listar y reanudar partidas con perfiles existentes, configurar una sala y credenciales, abrir su panel y detener el tracker hijo sin shell ni terminación forzada. El receptor admite control optativo de cierre y la entrada de credenciales puede venir del lanzador; CLI, almacenamiento, protocolos y lectores conservan su flujo. Pasaron 199 tests Python en Linux (Python 3.13.5): seis nuevos para argumentos, privacidad de credenciales, contrato de llavero simulado, inicio/reanudación con cierre de sesión TCP, autenticación HTTP real con sala temporal y error sin token. La ventana Tk 8.6 ejecutada bajo Xvfb creó una partida hardcore, escuchó en 8766, aceptó un socket simulado, lo cerró mediante el botón Detener, mostró la partida guardada, la reanudó con las reglas intactas y cerró el proceso al cerrar la ventana. No se conectó una ROM ni se probó Tk nativo en macOS/Windows o el llavero real desde la ventana; no se repitieron los recorridos de gameplay. README y contexto actualizados con requisitos, uso, arquitectura y limitaciones. Pendiente aplicar en el repositorio del propietario, probar en macOS y consolidar.
 
 - 2026-12-12. Cierre técnico de 5.7: el propietario encontró `ModuleNotFoundError: No module named '_tkinter'` con Python 3.14.3 de Homebrew. Se indicó instalar `python-tk@3.14`; posteriormente confirmó la apertura del lanzador en macOS. Confirmó la creación, detención y reanudación de partidas desde la ventana, la conexión a una sala local existente (`[SYNC] Room connected`), la recepción de registros de mGBA y la recuperación de credenciales al retomar sin introducir token. Estas comprobaciones se basan en sus confirmaciones, no en logs completos ni mediciones independientes. Los 199 tests Python corresponden a la validación previa en Linux; no se recibió una salida de esa suite en macOS para 5.7. No se repitió el recorrido largo de gameplay. Quedan pendientes Windows nativo, HTTPS desde el lanzador y una prueba con varios jugadores reales. README revisado: ya incluía la fórmula de Homebrew adecuada; se precisó el estado de validación. No se modificó código ni se añadieron dependencias. Falta confirmar el historial real de Git de 5.6 y consolidar 5.7 con autorización del propietario.
+
+- 2026-12-13. Subfase 6.1.1: el registro del propietario confirma PR #18 (`9490b87`) y PR #19 (`41f903b`), árbol limpio y 199 tests Python en macOS 3.14.11, con tres ResourceWarning de SQLite. El ZIP nuevo coincide con el hash del merge; no se dispone de su historial Git en el contenedor. Antes de editar pasaron 199 tests en Linux 3.13.5. Se añadieron `Play.command`, `Play.cmd` y `scripts/launch_tracker.py` con comprobación de versión/Tk, creación o reutilización de `.venv`, instalación de keyring solo bajo opción explícita y arranque del lanzador existente. Pasaron 206 tests Python (siete nuevos); persisten las tres advertencias anteriores. Una copia en una carpeta temporal con espacios creó un entorno virtual real, lo reutilizó y abrió la ventana `Nuzlocke Tracker — Emerald` mediante `Play.command` desde otro directorio bajo Xvfb; cerró con código 0. No se descargaron paquetes externos ni se ejecutó `--install-keyring` real. No se ejecutó el archivo CMD ni el doble clic nativo de Finder/Explorer; quedan pendientes esas pruebas y el arranque desde una descarga limpia en macOS/Windows. No se repitieron recorridos de mGBA, porque no cambió el tracker. Se revisaron README y contexto. Pendiente consolidación.
+
+- 2026-12-13. Cierre técnico de 6.1.1: el propietario confirmó que el nuevo arranque funciona en su Mac, con Python/Tk y `.venv` ya disponibles. No aportó logs, método de apertura exacto (Finder o terminal) ni resultado de los 206 tests en macOS; estos corresponden a la ejecución previa en Linux. No se presume validada una instalación limpia, el script CMD nativo ni la instalación opcional real de keyring. Las tres advertencias SQLite quedan registradas para investigación posterior. README y contexto revisados y actualizados; sin cambios de código ni necesidad de repetir gameplay. Pendiente consolidar con autorización y verificar ascendencia.
