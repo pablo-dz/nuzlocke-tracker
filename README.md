@@ -10,6 +10,19 @@ Necesitas Python 3.11 o superior, mGBA 0.10.5 y tu propia copia de **Pokémon Em
 
 ### Opción gráfica (experimental)
 
+Descarga el código en una carpeta propia y descomprímelo si recibiste un ZIP. No necesitas Git para utilizarlo. Con Python 3.11 o superior y soporte Tcl/Tk ya instalados, abre:
+
+- **macOS:** `Play.command` con doble clic en Finder. Si no tiene permiso de ejecución, desde la carpeta del proyecto ejecuta `chmod +x Play.command` una sola vez y vuelve a abrirlo.
+- **Windows:** `Play.cmd` con doble clic en el Explorador de archivos.
+
+El primer arranque prepara `.venv` dentro de la carpeta del proyecto; los siguientes reutilizan ese entorno. No instala paquetes globales ni descarga dependencias automáticamente. Si falta Tk, sigue las indicaciones de abajo. En Windows instala Python con Tcl/Tk y el lanzador `py` (o añade Python al PATH). En macOS, asegúrate de que `python3` apunta a tu instalación compatible. Si el entorno existente está dañado, renómbralo antes de reintentar; el asistente no lo borra ni lo reemplaza.
+
+Para preparar o comprobar el entorno sin abrir la ventana, usa `python3 scripts/launch_tracker.py --check` en macOS o `py -3 scripts/launch_tracker.py --check` en Windows. Para habilitar el llavero opcional, añade `--install-keyring` al mismo comando; esta operación explícita requiere acceso al índice de paquetes. Si ya guardaste credenciales con el entorno existente, no necesitas reinstalar nada. Conserva la carpeta del proyecto y `.local/` para retomar tus partidas; el entorno virtual no se debe copiar entre equipos.
+
+Los lanzadores son scripts de arranque desde el código fuente, no instaladores autónomos. Python, Tk, mGBA y la ROM compatible siguen siendo requisitos; el arranque en macOS con el entorno existente fue confirmado por el propietario. Windows y la preparación desde una descarga limpia en ambos sistemas siguen pendientes de comprobación nativa.
+
+**Alternativa manual:**
+
 Comprueba que el mismo Python con el que ejecutarás el tracker tiene soporte Tk:
 
 ```sh
@@ -28,7 +41,7 @@ En la ventana puedes crear una partida con `classic`, `hardcore` o `none`, o sel
 
 El lanzador inicia y detiene un único tracker hijo. Cuando indique que espera a mGBA, abre tu ROM y carga manualmente `connect-mgba.lua` como en el paso 2; el botón Copiar ruta facilita localizarlo. Abre el save correspondiente a la partida seleccionada. Detén el tracker antes de cambiar de partida y comprueba que el estado indica que se detuvo. Los datos del juego siguen guardándose en mGBA según su flujo normal. Para probar el lanzador sin tocar tu base habitual, añade `--database .local/launcher-smoke.sqlite3`.
 
-Esta primera ventana se validó en Linux con una conexión de emulador simulada. El propietario confirmó su funcionamiento en macOS con mGBA real, una sala local y el llavero nativo. Windows y HTTPS desde el lanzador siguen pendientes de validación. No incluye instalador, alojamiento ni emisión de credenciales: utiliza el panel web y los comandos del operador para esas tareas. Si prefieres no usar la interfaz, sigue el flujo por terminal de abajo.
+Esta primera ventana se validó en Linux con una conexión de emulador simulada. El propietario confirmó su funcionamiento en macOS con mGBA real, una sala local y el llavero nativo. Windows y HTTPS desde el lanzador siguen pendientes de validación. No incluye instalador autónomo, alojamiento ni emisión de credenciales: utiliza el panel web y los comandos del operador para esas tareas. Si prefieres no usar la interfaz, sigue el flujo por terminal de abajo.
 
 ### 1. Inicia el tracker
 
