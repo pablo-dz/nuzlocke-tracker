@@ -410,3 +410,33 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) cance
 
 const linkedRoom = new URLSearchParams(location.search).get("room");
 if (linkedRoom && uuidPattern.test(linkedRoom)) byId("room").value = linkedRoom;
+
+
+// The desktop app opens a private, one-use handoff in the fragment. Remove it
+// before any request. The regular bearer is kept only in this page's memory.
+async function enterFromDesktop() {
+  const match = /^#access=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+  if (!match) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  if (!linkedRoom || !uuidPattern.test(linkedRoom)) return;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  feedback("access-feedback", "Abriendo sala desde el lanzador…");
+  try {
+    const response = await fetch(`/v1/rooms/${linkedRoom}/dashboard-access`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: match[1] }), cache: "no-store", signal: controller.signal
+    });
+    if (!response.ok) throw new ResponseError(response.status);
+    const access = await response.json();
+    if (!/^[A-Za-z0-9_-]{43}$/.test(access.token)) throw new Error("Invalid access");
+    byId("token").value = access.token;
+    byId("entry").requestSubmit();
+    byId("token").value = "";
+  } catch {
+    feedback("access-feedback", "No se pudo abrir la sala. Pulsa Ver sala en navegador otra vez en el lanzador.", true);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+void enterFromDesktop();

@@ -127,6 +127,7 @@ class RoomSyncTests(unittest.TestCase):
             self.tracker.db.execute("DROP TABLE run_sync_sources")
             self.tracker.db.execute("PRAGMA user_version=8")
         with self.rooms.db:
+            self.rooms.db.execute("DROP TABLE room_invitations")
             self.rooms.db.execute("DROP TABLE room_views")
             self.rooms.db.execute("DROP TABLE room_credentials")
             self.rooms.db.execute("DROP TABLE room_facts")

@@ -2,18 +2,20 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from time import time
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 from secrets import token_urlsafe
 import sqlite3
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from .sync import batch_records, cursor, decode_record
 from .view import ViewConflict, merge_box_levels, view_record
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 APPLICATION_ID = 0x4E5A524D  # NZRM
 SCHEMA = (
     """CREATE TABLE rooms (
@@ -61,6 +63,15 @@ ACCESS_SCHEMA = """CREATE TABLE room_credentials (
     player_id TEXT PRIMARY KEY NOT NULL,
     token_digest BLOB NOT NULL UNIQUE
 ) WITHOUT ROWID"""
+INVITATION_SCHEMA = """CREATE TABLE room_invitations (
+    room_id TEXT NOT NULL,
+    player_id TEXT NOT NULL,
+    code_digest BLOB NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (room_id, player_id),
+    FOREIGN KEY (room_id, player_id) REFERENCES room_members(room_id, player_id)
+) WITHOUT ROWID"""
+INVITATION_TTL = 24 * 60 * 60
 VIEW_SCHEMA = """CREATE TABLE room_views (
     room_id TEXT NOT NULL,
     player_id TEXT NOT NULL,
@@ -151,6 +162,8 @@ class RoomStore:
                     self.db.execute(VIEW_SCHEMA)
                 if version < 5:
                     self.db.execute(RELEASE_INDEX)
+                if version < 6:
+                    self.db.execute(INVITATION_SCHEMA)
                     self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         except Exception:
             self.db.close()
@@ -165,6 +178,7 @@ class RoomStore:
         token = token_urlsafe(32)
         digest = sha256(token.encode("ascii")).digest()
         with self.db:
+            self.db.execute("DELETE FROM room_invitations WHERE player_id=?", (player_id,))
             self.db.execute("""INSERT INTO room_credentials VALUES (?,?)
                                ON CONFLICT(player_id) DO UPDATE SET token_digest=excluded.token_digest""",
                             (player_id, digest))
@@ -217,6 +231,99 @@ class RoomStore:
             elif member.display_name != display_name:
                 raise ValueError("Player already joined with a different display name")
             return member
+
+    def _new_player(self):
+        """Insert a fresh identity inside the caller's transaction; never rotate one."""
+        player_id = str(uuid4())
+        token = token_urlsafe(32)
+        self.db.execute("INSERT INTO room_credentials VALUES (?,?)",
+                        (player_id, sha256(token.encode("ascii")).digest()))
+        return player_id, token
+
+    def create_room_with_owner(self, name, display_name):
+        """Local operator only: atomically create a room, owner and credential."""
+        name = _name(name, "Room name")
+        display_name = _name(display_name, "Owner name")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            player_id, token = self._new_player()
+            room = Room(str(uuid4()), name, player_id, _utc_now())
+            self.db.execute("INSERT INTO rooms VALUES (?,?,?,?)",
+                            (room.id, room.name, room.owner_id, room.created_at))
+            self.db.execute("INSERT INTO room_members VALUES (?,?,?,?)",
+                            (room.id, player_id, display_name, room.created_at))
+        return room, token
+
+    def invite_new_player(self, room_id, display_name):
+        """Local operator only: create a distinct member and credential atomically."""
+        room_id = _identifier(room_id, "Room ID")
+        display_name = _name(display_name, "Display name")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.get_room(room_id) is None:
+                raise ValueError("Room does not exist")
+            player_id, token = self._new_player()
+            member = RoomMember(room_id, player_id, display_name, _utc_now())
+            self.db.execute("INSERT INTO room_members VALUES (?,?,?,?)",
+                            (room_id, player_id, display_name, member.joined_at))
+        return member, token
+
+    def _issue_invitation(self, room_id, player_id):
+        code = token_urlsafe(32)
+        self.db.execute("""INSERT INTO room_invitations VALUES (?,?,?,?)
+            ON CONFLICT(room_id,player_id) DO UPDATE SET
+            code_digest=excluded.code_digest, expires_at=excluded.expires_at""",
+            (room_id, player_id, sha256(code.encode("ascii")).digest(), int(time()) + INVITATION_TTL))
+        return code
+
+    def invite_guest(self, room_id, display_name):
+        """Local operator: reserve one named slot and issue a private invitation."""
+        room_id = _identifier(room_id, "Room ID")
+        display_name = _name(display_name, "Display name")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.get_room(room_id) is None:
+                raise ValueError("Room does not exist")
+            member = RoomMember(room_id, str(uuid4()), display_name, _utc_now())
+            self.db.execute("INSERT INTO room_members VALUES (?,?,?,?)",
+                            (room_id, member.player_id, display_name, member.joined_at))
+            return member, self._issue_invitation(room_id, member.player_id)
+
+    def renew_invitation(self, room_id, player_id):
+        """Replace a pending invitation without changing the member or active credential."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            member = self.get_member(room_id, player_id)
+            if member is None:
+                raise ValueError("Player is not a room member")
+            return self._issue_invitation(member.room_id, member.player_id)
+
+    def redeem_invitation(self, room_id, code, token):
+        """Consume a room-specific code and install the new credential atomically."""
+        room_id = _identifier(room_id, "Room ID")
+        if (not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", code)
+                or not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
+                or token == code):
+            raise ValueError("Invalid invitation")
+        digest = sha256(code.encode("ascii")).digest()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("""SELECT player_id FROM room_invitations
+                WHERE room_id=? AND code_digest=? AND expires_at>?""",
+                (room_id, digest, int(time()))).fetchone()
+            if row is None:
+                raise ValueError("Invitation expired, invalid or already used")
+            player_id = row[0]
+            self.db.execute("""INSERT INTO room_credentials VALUES (?,?)
+                ON CONFLICT(player_id) DO UPDATE SET token_digest=excluded.token_digest""",
+                (player_id, sha256(token.encode("ascii")).digest()))
+            self.db.execute("DELETE FROM room_invitations WHERE player_id=?", (player_id,))
+            return self._get_member(room_id, player_id)
+
+    def list_rooms(self):
+        """List rooms for the local operator, not for unauthenticated HTTP clients."""
+        return [Room(*row) for row in self.db.execute(
+            "SELECT id,name,owner_id,created_at FROM rooms ORDER BY created_at,id")]
 
     def get_room(self, room_id):
         row = self.db.execute("SELECT id,name,owner_id,created_at FROM rooms WHERE id=?",
