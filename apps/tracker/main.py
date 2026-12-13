@@ -378,16 +378,23 @@ def report_level_caps(findings):
               f"Level {finding.level}, cap {finding.cap}", flush=True)
 
 
-def serve(port, handler):
+def serve(port, handler, *, control=None):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind((HOST, port))
         server.listen(1)
-        print(f"[INFO] Listening on {HOST}:{port}", flush=True)
+        if control is not None:
+            server.settimeout(0.25)
+        print(f"[INFO] Listening on {HOST}:{server.getsockname()[1]}", flush=True)
         print("[INFO] Waiting for mGBA...", flush=True)
-        while True:
-            connection, address = server.accept()
-            with connection:
+        while control is None or not control.stopped.is_set():
+            try:
+                connection, address = server.accept()
+            except socket.timeout:
+                continue
+            with connection, (control.track(connection) if control is not None else nullcontext()):
+                if control is not None and control.stopped.is_set():
+                    break
                 print(f"[INFO] Emulator connected: {address}", flush=True)
                 try:
                     handler(connection)
@@ -465,7 +472,10 @@ def report_saved_observations(storage):
                   f"Session {release['session_id']} #{release['sequence']} | {release['observed_at']}")
 
 
-def main():
+def main(argv=None, *, receiver=None, token_prompt=None):
+    receiver = receiver or serve
+    interactive = token_prompt is not None or sys.stdin.isatty()
+    prompt = token_prompt or read_room_token
     parser = argparse.ArgumentParser(description="Nuzlocke Tracker")
     parser.add_argument("--mode", choices=("party", "inventory"),
                         help="Receiver protocol (defaults to party for the legacy entry point)")
@@ -493,7 +503,7 @@ def main():
     parser.add_argument("--room-ca", type=Path, metavar="PEM", help="Trust a private CA for this room's HTTPS endpoint")
     parser.add_argument("--remember-token", action="store_true",
                         help="Enter or replace a token in the native credential vault (requires --room-link)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.remember_token and args.room_link is None:
         parser.error("--remember-token requires --room-link")
     credential_store = credential_key = token_to_save = None
@@ -524,16 +534,16 @@ def main():
             origin = args.room_url or DEFAULT_ROOM_URL
             token = os.getenv("NUZLOCKE_ROOM_TOKEN")
             if args.room_link is not None and (args.remember_token or not token):
-                if args.remember_token and not sys.stdin.isatty():
+                if args.remember_token and not interactive:
                     raise ValueError("--remember-token requires an interactive terminal")
-                if sys.stdin.isatty():
+                if interactive:
                     credential_store = native_store()
                     credential_key = credential_service(origin, args.room, args.database,
                                                         args.start if args.start is not None else args.resume)
                 if args.remember_token:
                     if credential_store is None:
                         raise ValueError("Native credential vault unavailable; install optional keyring on macOS or Windows")
-                    token = read_room_token(origin, use_environment=False)
+                    token = prompt(origin, use_environment=False)
                     token_to_save = token
                 else:
                     if credential_store is not None:
@@ -542,7 +552,7 @@ def main():
                         except Exception:
                             print("[INFO] Saved credential unavailable; enter your token instead.", flush=True)
                     if not token:
-                        token = read_room_token(origin)
+                        token = prompt(origin)
             room_client = RoomClient(origin, args.room, token, cafile=args.room_ca)
         except (OSError, ValueError) as error:
             parser.error(str(error))
@@ -608,7 +618,7 @@ def main():
     if mode == "inventory":
         if run_id is None:
             print("[INFO] Nuzlocke Tracker - inventory diagnostic mode", flush=True)
-            serve(INVENTORY_PORT, handle_inventory_connection)
+            receiver(INVENTORY_PORT, handle_inventory_connection)
             return
         rules = dict(capture_zones=capture_zones, permadeath=args.permadeath, level_caps=cap_stages)
         try:
@@ -652,7 +662,7 @@ def main():
             if run_mode != "open_or_create":
                 report_local_run(storage)
             with sync:
-                serve(INVENTORY_PORT, lambda connection: handle_inventory_connection(connection, storage))
+                receiver(INVENTORY_PORT, lambda connection: handle_inventory_connection(connection, storage))
         return
 
     if not run_id:
@@ -662,7 +672,7 @@ def main():
         print("[INFO] Nuzlocke Tracker started")
         print(f"[INFO] Run: {storage.run_id}")
         print(f"[INFO] Database: {args.database}")
-        serve(PORT, lambda connection: handle_connection(connection, storage))
+        receiver(PORT, lambda connection: handle_connection(connection, storage))
 
 
 if __name__ == "__main__":

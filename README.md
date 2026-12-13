@@ -2,11 +2,33 @@
 
 Juega **Pokémon Emerald** en mGBA y deja que el tracker registre tu equipo, el PC, tus capturas y tus medallas. También guarda los traslados observados entre el equipo y el PC. Puedes cerrar el juego, volver más tarde y retomar el seguimiento de la misma partida.
 
-**Disponible hoy**. Seguimiento local desde la terminal y una vista web para crear y consultar salas. Dos equipos en la misma red privada compartieron sus partidas por HTTPS y recuperaron eventos guardados durante un corte del servicio.
+**Disponible hoy**. Lanzador gráfico experimental, seguimiento local desde la terminal y una vista web para crear y consultar salas. Dos equipos en la misma red privada compartieron sus partidas por HTTPS y recuperaron eventos guardados durante un corte del servicio.
 
 ## Empieza a jugar
 
 Necesitas Python 3.11 o superior, mGBA 0.10.5 y tu propia copia de **Pokémon Emerald en inglés, revisión 0**.
+
+### Opción gráfica (experimental)
+
+Comprueba que el mismo Python con el que ejecutarás el tracker tiene soporte Tk:
+
+```sh
+python3 -m tkinter
+```
+
+Cierra la ventana de demostración y abre el lanzador desde la raíz del repositorio:
+
+```sh
+python3 -m apps.tracker.launcher
+```
+
+Si usas `.venv` para `keyring`, ejecuta ambos comandos con el Python de ese entorno (`.venv/bin/python` en macOS; `.\.venv\Scripts\python.exe` en Windows). Tkinter es parte de la biblioteca estándar, pero su soporte gráfico puede faltar en una distribución de Python. En Homebrew instala, si es necesario, la fórmula `python-tk` correspondiente a tu versión de Python (por ejemplo, `python-tk@3.14` para Python 3.14). En Windows usa una instalación de Python con Tcl/Tk incluido. No instales `tkinter` mediante pip.
+
+En la ventana puedes crear una partida con `classic`, `hardcore` o `none`, o seleccionar una partida guardada y retomarla. Puedes pegar un enlace de sala y el token en el campo oculto; si ya lo guardaste para esa sala y partida, deja el token vacío. La casilla Recordar / reemplazar usa el almacén nativo opcional descrito más abajo. Para una sala HTTPS con CA privada, selecciona el PEM. El botón Abrir panel abre el enlace en tu navegador, donde la autenticación sigue siendo independiente.
+
+El lanzador inicia y detiene un único tracker hijo. Cuando indique que espera a mGBA, abre tu ROM y carga manualmente `connect-mgba.lua` como en el paso 2; el botón Copiar ruta facilita localizarlo. Abre el save correspondiente a la partida seleccionada. Detén el tracker antes de cambiar de partida y comprueba que el estado indica que se detuvo. Los datos del juego siguen guardándose en mGBA según su flujo normal. Para probar el lanzador sin tocar tu base habitual, añade `--database .local/launcher-smoke.sqlite3`.
+
+Esta primera ventana se validó en Linux con una conexión de emulador simulada. El propietario confirmó su funcionamiento en macOS con mGBA real, una sala local y el llavero nativo. Windows y HTTPS desde el lanzador siguen pendientes de validación. No incluye instalador, alojamiento ni emisión de credenciales: utiliza el panel web y los comandos del operador para esas tareas. Si prefieres no usar la interfaz, sigue el flujo por terminal de abajo.
 
 ### 1. Inicia el tracker
 
