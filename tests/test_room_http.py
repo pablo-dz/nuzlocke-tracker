@@ -150,10 +150,11 @@ class RoomHTTPTests(unittest.TestCase):
     def test_schema_upgrade_keeps_room_and_accepts_provisioning(self):
         self.add_members()
         with self.store.db:
+            self.store.db.execute("DROP TABLE room_invitations")
             self.store.db.execute("DROP TABLE room_views")
             self.store.db.execute("DROP TABLE room_credentials")
             self.store.db.execute("PRAGMA user_version=2")
         with closing(RoomStore(self.server.database)) as upgraded:
             token = upgraded.provision_player(self.owner)
-            self.assertEqual(upgraded.db.execute("PRAGMA user_version").fetchone(), (5,))
+            self.assertEqual(upgraded.db.execute("PRAGMA user_version").fetchone(), (6,))
         self.assertEqual(self.request("GET", self.path, token)[0], 200)

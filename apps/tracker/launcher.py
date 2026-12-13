@@ -11,6 +11,8 @@ from threading import Lock, Thread
 import webbrowser
 
 from .main import DATABASE_PATH, PROJECT_ROOT, parse_room_link
+from . import invitations
+from .room_client import RoomClient
 from .storage import TrackerStorage
 
 
@@ -47,6 +49,65 @@ def build_launch(database, action, run_id, *, profile=None, room_link="", token=
     elif token or remember or ca:
         raise ValueError("Introduce primero el enlace de la sala.")
     return args, env
+
+
+def choose_invitation_run(parent, run_ids):
+    """Choose the local run before consuming an invitation."""
+    import tkinter as tk
+    from tkinter import messagebox, simpledialog, ttk
+
+    class RunDialog(simpledialog.Dialog):
+        def body(self, frame):
+            ttk.Label(frame, text="Invitación recibida. Elige tu partida para conectarte.",
+                      wraplength=400).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+            self.action = tk.StringVar(master=frame, value="start")
+            self.name = tk.StringVar(master=frame)
+            self.profile = tk.StringVar(master=frame, value="classic")
+            self.saved = tk.StringVar(master=frame, value=run_ids[0] if run_ids else "")
+            ttk.Radiobutton(frame, text="Crear una partida nueva", value="start",
+                            variable=self.action, command=self.update_fields).grid(row=1, column=0, columnspan=2, sticky="w")
+            self.entry = ttk.Entry(frame, textvariable=self.name, width=28)
+            self.entry.grid(row=2, column=0, sticky="ew", padx=(12, 6), pady=4)
+            self.rules = ttk.Combobox(frame, textvariable=self.profile, values=("classic", "hardcore", "none"),
+                                      state="readonly", width=12)
+            self.rules.grid(row=2, column=1, sticky="ew")
+            ttk.Radiobutton(frame, text="Retomar una partida guardada", value="resume", variable=self.action,
+                            command=self.update_fields, state="normal" if run_ids else "disabled").grid(row=3, column=0, columnspan=2, sticky="w")
+            self.existing = ttk.Combobox(frame, textvariable=self.saved, values=run_ids, state="disabled")
+            self.existing.grid(row=4, column=0, columnspan=2, sticky="ew", padx=(12, 0), pady=4)
+            ttk.Label(frame, text="La invitación se acepta al pulsar Unirse e iniciar.",
+                      wraplength=400).grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+            return self.entry
+
+        def buttonbox(self):
+            box = ttk.Frame(self)
+            ttk.Button(box, text="Unirse e iniciar", command=self.ok).pack(side="left", padx=5, pady=5)
+            ttk.Button(box, text="Cancelar", command=self.cancel).pack(side="left", padx=5, pady=5)
+            self.bind("<Return>", self.ok)
+            self.bind("<Escape>", self.cancel)
+            box.pack()
+
+        def update_fields(self):
+            new = self.action.get() == "start"
+            self.entry.configure(state="normal" if new else "disabled")
+            self.rules.configure(state="readonly" if new else "disabled")
+            self.existing.configure(state="disabled" if new else "readonly")
+            (self.entry if new else self.existing).focus_set()
+
+        def validate(self):
+            if self.action.get() == "start":
+                name = self.name.get().strip()
+                if not name or name in run_ids:
+                    messagebox.showerror("Partida", "Introduce un nombre nuevo para tu partida.", parent=self)
+                    return False
+                self.result = ("start", name, self.profile.get())
+            else:
+                if self.saved.get() not in run_ids:
+                    return False
+                self.result = ("resume", self.saved.get(), None)
+            return True
+
+    return RunDialog(parent, title="Unirse a una sala · Elige tu partida").result
 
 
 class TrackerProcess:
@@ -91,10 +152,10 @@ class TrackerProcess:
 class Launcher:
     def __init__(self, root, database):
         import tkinter as tk
-        from tkinter import filedialog, messagebox, ttk
+        from tkinter import filedialog, messagebox, simpledialog, ttk
 
         self.root, self.database = root, database
-        self.messagebox, self.filedialog = messagebox, filedialog
+        self.messagebox, self.filedialog, self.simpledialog = messagebox, filedialog, simpledialog
         self.child = None
         self.closing = False
         self.stopping = False
@@ -106,6 +167,11 @@ class Launcher:
         self.ca = tk.StringVar()
         self.remember = tk.BooleanVar()
         self.status = tk.StringVar(value="Tracker detenido")
+        self.room_status = tk.StringVar(value="Sin sala nueva. Al retomar se recupera la conexión guardada.")
+        self.pending_profile = None
+        self.pending_invitation = None
+        self.local_only = False
+        self.last_room_access = None
         root.title("Nuzlocke Tracker — Emerald")
         root.protocol("WM_DELETE_WINDOW", self.close)
         page = ttk.Frame(root, padding=16)
@@ -142,19 +208,31 @@ class Launcher:
         self.refresh_button = ttk.Button(saved, text="Actualizar", command=self.refresh)
         self.refresh_button.grid(row=1, column=2, padx=(6, 0), sticky="ew")
 
-        room = ttk.LabelFrame(page, text="Sala opcional (deja vacío para jugar en local)", padding=8)
+        room = ttk.LabelFrame(page, text="Multijugador (opcional)", padding=8)
         room.grid(row=3, column=0, sticky="ew", pady=(0, 8))
-        room.columnconfigure(1, weight=1)
-        ttk.Label(room, text="Enlace").grid(row=0, column=0, sticky="w")
-        ttk.Entry(room, textvariable=self.link).grid(row=0, column=1, sticky="ew", padx=6)
-        ttk.Button(room, text="Abrir panel", command=self.open_room).grid(row=0, column=2, sticky="ew")
-        ttk.Label(room, text="Token").grid(row=1, column=0, sticky="w")
-        ttk.Entry(room, textvariable=self.token, show="*").grid(row=1, column=1, sticky="ew", padx=6)
-        ttk.Checkbutton(room, text="Recordar / reemplazar", variable=self.remember).grid(row=1, column=2, sticky="w")
-        ttk.Label(room, text="CA privada").grid(row=2, column=0, sticky="w")
-        ttk.Entry(room, textvariable=self.ca).grid(row=2, column=1, sticky="ew", padx=6)
-        ttk.Button(room, text="Elegir PEM", command=self.choose_ca).grid(row=2, column=2, sticky="ew")
-        ttk.Label(room, text="Si ya guardaste el token, deja el campo vacío. Usa solo salas de confianza.", wraplength=540).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        room.columnconfigure(0, weight=1)
+        ttk.Label(room, textvariable=self.room_status, wraplength=540).grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Button(room, text="Crear sala / invitar amigos", command=self.admin_rooms).grid(row=1, column=0, sticky="ew", padx=3)
+        ttk.Button(room, text="Unirse con invitación", command=self.join_invitation).grid(row=1, column=1, sticky="ew", padx=3)
+        ttk.Button(room, text="Jugar sin sala", command=self.choose_local).grid(row=1, column=2, sticky="ew", padx=3)
+        advanced = ttk.LabelFrame(room, text="Conexión avanzada", padding=6)
+        advanced.columnconfigure(1, weight=1)
+        ttk.Label(advanced, text="Enlace").grid(row=0, column=0, sticky="w")
+        ttk.Entry(advanced, textvariable=self.link).grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Button(advanced, text="Abrir panel", command=self.open_room).grid(row=0, column=2, sticky="ew")
+        ttk.Label(advanced, text="Token (flujo anterior)").grid(row=1, column=0, sticky="w")
+        ttk.Entry(advanced, textvariable=self.token, show="*").grid(row=1, column=1, sticky="ew", padx=6)
+        ttk.Checkbutton(advanced, text="Recordar / reemplazar", variable=self.remember).grid(row=1, column=2, sticky="w")
+        ttk.Label(advanced, text="CA privada").grid(row=2, column=0, sticky="w")
+        ttk.Entry(advanced, textvariable=self.ca).grid(row=2, column=1, sticky="ew", padx=6)
+        ttk.Button(advanced, text="Elegir PEM", command=self.choose_ca).grid(row=2, column=2, sticky="ew")
+        def toggle_advanced():
+            if advanced.winfo_ismapped():
+                advanced.grid_remove()
+            else:
+                advanced.grid(row=3, column=0, columnspan=3, sticky="ew")
+        ttk.Button(room, text="Configuración avanzada", command=toggle_advanced).grid(row=2, column=0, sticky="w", pady=4)
+        ttk.Button(room, text="Ver sala en navegador", command=self.open_room).grid(row=2, column=1, columnspan=2, sticky="e", pady=4)
 
         live = ttk.LabelFrame(page, text="Estado del tracker", padding=8)
         live.grid(row=4, column=0, sticky="nsew")
@@ -192,12 +270,117 @@ class Launcher:
             self.ca.set(path)
 
     def open_room(self):
-        link = self.link.get().strip()
         try:
-            parse_room_link(link)
+            if self.last_room_access and self.last_room_access.get("token"):
+                link = invitations.dashboard_access_link({"link": self.last_room_access["room_link"],
+                        "token": self.last_room_access["token"], "ca": self.last_room_access.get("ca", "")})
+            else:
+                link = self.link.get().strip()
+                if not link:
+                    raise ValueError("Inicia o retoma primero una partida multijugador.")
+                parse_room_link(link)
             webbrowser.open(link)
         except ValueError as error:
             self.messagebox.showerror("Sala", str(error), parent=self.root)
+
+    def admin_rooms(self):
+        if self.child is not None:
+            self.messagebox.showerror("Salas", "Detén primero el tracker.", parent=self.root)
+            return
+        try:
+            invitations.vault_required()
+        except ValueError as error:
+            self.messagebox.showerror("Sala", str(error), parent=self.root)
+            return
+        from .room_admin import RoomAdmin
+        RoomAdmin(self.root, self.apply_room_credentials)
+
+    def apply_room_credentials(self, link, token, name):
+        self.pending_profile = {"link": link, "token": token, "name": name, "ca": ""}
+        self.pending_invitation = None
+        self.local_only = False
+        self.link.set("")
+        self.token.set("")
+        self.remember.set(False)
+        self.room_status.set(f"Sala preparada para {name}. Crea o retoma tu partida.")
+
+    def join_invitation(self):
+        if self.child is not None:
+            self.messagebox.showerror("Sala", "Detén primero el tracker.", parent=self.root)
+            return
+        value = self.simpledialog.askstring("Unirse a una sala", "Pega la invitación privada que te envió el anfitrión.",
+                                            show="*", parent=self.root)
+        if not value:
+            return
+        try:
+            invitations.parse_invitation(value)
+            invitations.vault_required()
+        except ValueError as error:
+            self.messagebox.showerror("Invitación", str(error), parent=self.root)
+            return
+        choice = choose_invitation_run(self.root, tuple(self.run_ids))
+        if choice is None:
+            return
+        action, run_id, profile = choice
+        self.pending_invitation = value.strip()
+        self.pending_profile = None
+        self.local_only = False
+        self.link.set("")
+        self.token.set("")
+        self.remember.set(False)
+        self.room_status.set("Invitación preparada. Si el inicio falla, reintenta la partida seleccionada.")
+        if action == "start":
+            self.name.set(run_id)
+            self.profile.set(profile)
+        else:
+            self.runs.selection_set(str(self.run_ids.index(run_id)))
+        self.launch(action)
+
+    def choose_local(self):
+        if self.child is not None:
+            return
+        self.pending_invitation = self.pending_profile = None
+        self.local_only = True
+        self.link.set("")
+        self.token.set("")
+        self.remember.set(False)
+        self.ca.set("")
+        self.room_status.set("Modo local para el próximo inicio (no elimina conexiones guardadas).")
+
+    def room_options(self, action, run_id):
+        """Resolve a private invitation or saved profile before starting the child."""
+        ca = self.ca.get().strip()
+        if self.pending_invitation or self.pending_profile:
+            vault = invitations.vault_required()
+            previous = invitations.load_profile(vault, self.database, run_id)
+            if previous and not self.messagebox.askyesno("Cambiar conexión", "Esta partida ya tiene una sala guardada. "
+                    "¿Quieres sustituir su conexión?", parent=self.root):
+                raise ValueError("No se cambió la conexión guardada.")
+            if self.pending_invitation:
+                self.pending_profile = invitations.redeem(self.pending_invitation, ca)
+                self.pending_invitation = None
+            profile = dict(self.pending_profile)
+            profile["ca"] = ca or profile["ca"]
+            origin, room_id = parse_room_link(profile["link"])
+            RoomClient(origin, room_id, profile["token"], cafile=profile["ca"] or None)
+            invitations.save_profile(vault, self.database, run_id, profile)
+            self.room_status.set(f"Conexión guardada para {profile['name']}.")
+            return dict(room_link=profile["link"], token=profile["token"], ca=profile["ca"])
+        if self.local_only:
+            self.room_status.set("Partida local, sin conexión multijugador.")
+            return {}
+        if self.link.get().strip():
+            return dict(room_link=self.link.get().strip(), token=self.token.get().strip(),
+                        remember=self.remember.get(), ca=ca)
+        if action == "resume":
+            vault = invitations.native_store()
+            if vault is not None:
+                profile = invitations.load_profile(vault, self.database, run_id)
+                if profile:
+                    self.room_status.set(f"Retomando la conexión de {profile['name']}.")
+                    return dict(room_link=profile["link"], token=profile["token"], ca=profile["ca"])
+        self.room_status.set("Partida local, sin conexión multijugador.")
+        return {}
 
     def copy_script(self):
         self.root.clipboard_clear()
@@ -218,13 +401,19 @@ class Launcher:
                 profile = self.profile.get()
                 if profile == "none":
                     profile = None
-            args, env = build_launch(self.database, action, run_id, profile=profile,
-                                     room_link=self.link.get().strip(), token=self.token.get().strip(),
-                                     remember=self.remember.get(), ca=self.ca.get().strip())
+            if not run_id.strip():
+                raise ValueError("Selecciona o introduce una partida.")
+            if action == "start" and run_id in self.run_ids:
+                raise ValueError("Ya existe una partida con ese nombre. Retómala o elige otro nombre.")
+            options = self.room_options(action, run_id)
+            args, env = build_launch(self.database, action, run_id, profile=profile, **options)
             self.child = TrackerProcess(args, env)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, sqlite3.Error) as error:
             self.messagebox.showerror("No se pudo iniciar", str(error), parent=self.root)
             return
+        self.last_room_access = options if options.get("room_link") else None
+        self.pending_profile = self.pending_invitation = None
+        self.local_only = False
         self.token.set("")
         self.remember.set(False)
         self.status.set(f"Iniciando: {run_id}")

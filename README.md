@@ -37,11 +37,11 @@ python3 -m apps.tracker.launcher
 
 Si usas `.venv` para `keyring`, ejecuta ambos comandos con el Python de ese entorno (`.venv/bin/python` en macOS; `.\.venv\Scripts\python.exe` en Windows). Tkinter es parte de la biblioteca estándar, pero su soporte gráfico puede faltar en una distribución de Python. En Homebrew instala, si es necesario, la fórmula `python-tk` correspondiente a tu versión de Python (por ejemplo, `python-tk@3.14` para Python 3.14). En Windows usa una instalación de Python con Tcl/Tk incluido. No instales `tkinter` mediante pip.
 
-En la ventana puedes crear una partida con `classic`, `hardcore` o `none`, o seleccionar una partida guardada y retomarla. Puedes pegar un enlace de sala y el token en el campo oculto; si ya lo guardaste para esa sala y partida, deja el token vacío. La casilla Recordar / reemplazar usa el almacén nativo opcional descrito más abajo. Para una sala HTTPS con CA privada, selecciona el PEM. El botón Abrir panel abre el enlace en tu navegador, donde la autenticación sigue siendo independiente.
+En la ventana puedes crear una partida con `classic`, `hardcore` o `none`, o seleccionar una partida guardada y retomarla. Para multijugador, usa **Crear sala / invitar amigos** si eres el anfitrión o **Unirse con invitación** si eres invitado. La aplicación recuerda el acceso de cada partida en el llavero nativo; no necesitas conocer ni copiar tokens. Este flujo requiere `keyring` en macOS o Windows (instalación descrita arriba). El modo individual y la conexión avanzada anterior siguen disponibles sin esa dependencia. Para una sala HTTPS con CA privada, selecciona el PEM en la configuración avanzada antes de iniciar. El botón **Ver sala en navegador** abre el panel de la última partida multijugador mediante un acceso temporal de un solo uso.
 
 El lanzador inicia y detiene un único tracker hijo. Cuando indique que espera a mGBA, abre tu ROM y carga manualmente `connect-mgba.lua` como en el paso 2; el botón Copiar ruta facilita localizarlo. Abre el save correspondiente a la partida seleccionada. Detén el tracker antes de cambiar de partida y comprueba que el estado indica que se detuvo. Los datos del juego siguen guardándose en mGBA según su flujo normal. Para probar el lanzador sin tocar tu base habitual, añade `--database .local/launcher-smoke.sqlite3`.
 
-Esta primera ventana se validó en Linux con una conexión de emulador simulada. El propietario confirmó su funcionamiento en macOS con mGBA real, una sala local y el llavero nativo. Windows y HTTPS desde el lanzador siguen pendientes de validación. No incluye instalador autónomo, alojamiento ni emisión de credenciales: utiliza el panel web y los comandos del operador para esas tareas. Si prefieres no usar la interfaz, sigue el flujo por terminal de abajo.
+Esta primera ventana se validó en Linux con una conexión de emulador simulada. El propietario confirmó su funcionamiento en macOS con mGBA real, una sala local y el llavero nativo. Windows y HTTPS desde el lanzador siguen pendientes de validación. No incluye instalador autónomo ni alojamiento automático. Para crear salas e invitar amigos, utiliza el flujo gráfico descrito abajo. Si prefieres no usar la interfaz, sigue el flujo por terminal de abajo.
 
 ### 1. Inicia el tracker
 
@@ -93,7 +93,27 @@ Para jugar en local, los tres pasos anteriores son suficientes. Para ver una sal
 python3 -m apps.rooms.server serve
 ```
 
-Abre [el panel de salas](http://127.0.0.1:8770/dashboard). Con tu token puedes crear una sala o entrar a una que te compartieron. Si la creaste, puedes agregar jugadores y copiar el enlace. Dentro de la sala, elige a un jugador para ver su equipo, PC, medallas y decisiones recientes. [Cómo emitir un token y probar una sala](docs/PROJECT_CONTEXT.md#abrir-una-sala-de-prueba)
+### Crear una sala e invitar amigos
+
+Por ahora el anfitrión inicia el servicio en una terminal (`python3 -m apps.rooms.server serve`, o con el Python de `.venv`). Los jugadores abren el lanzador normal. La conexión gráfica simplificada requiere el llavero nativo con `keyring` en cada equipo. Para una prueba local no cambies la configuración del servidor: el origen predeterminado es `http://127.0.0.1:8770` y la base del servidor es `.local/rooms.sqlite3`.
+
+**Anfitrión:**
+
+1. Pulsa **Crear sala / invitar amigos**, escribe el nombre de la sala y tu nombre, y pulsa **Crear sala**. Tu acceso queda preparado automáticamente, sin elegir un participante ni copiar secretos.
+2. Escribe el nombre de un amigo y pulsa **Crear invitación**, luego **Copiar invitación privada**. Envíale la invitación por privado. Repite para cada amigo; cada invitación identifica una sola persona, dura 24 horas y solo se puede aceptar una vez. No la pegues en un navegador ni la publiques.
+3. Pulsa **Volver al juego**, crea tu partida o retoma una guardada. El lanzador guarda tu conexión en el llavero y conecta el tracker.
+
+**Invitado:** pulsa **Unirse con invitación**, pega la invitación completa y acepta. En el siguiente diálogo elige una partida nueva (nombre y reglas) o una guardada y pulsa **Unirse e iniciar**. Cancelar no consume la invitación. El servidor confirma tu identidad y la aplicación guarda automáticamente la conexión. En las próximas sesiones basta con seleccionar tu partida y pulsar **Retomar**. Si quieres jugar localmente, usa **Jugar sin sala**; no borra el acceso guardado.
+
+Para recuperar el acceso perdido, el anfitrión puede seleccionar a un invitado existente y pulsar **Renovar invitación**. Se reemplaza su invitación pendiente, no su identidad ni partida; al aceptar la nueva se invalida su credencial anterior. El anfitrión dispone de **Recuperar acceso del anfitrión**, con confirmación. Si una petición quedó sin confirmar o el guardado no pudo completarse, conserva la aplicación abierta y vuelve a intentar; si la invitación se consumió sin que puedas recuperar el acceso, solicita otra para el mismo participante.
+
+**Ver la sala:** una vez iniciada la partida multijugador, pulsa **Ver sala en navegador**. La aplicación solicita un permiso de apertura de un solo uso que caduca en 60 segundos; no tienes que introducir el token. Si caduca o cierras/recargas la página, vuelve a pulsar el botón desde el lanzador. La autenticación manual antigua permanece como opción avanzada.
+
+Si el servidor usa otra base u origen, el anfitrión puede abrir **Configuración avanzada** en la administración y seleccionarlos explícitamente. La base debe corresponder al servidor de confianza, y nunca se comparte con otros jugadores. Las conexiones remotas requieren HTTPS y una dirección alcanzable; loopback no permite invitar a otro computador. Los clientes y el navegador deben confiar en el certificado del servidor. El arranque automático del servicio y la conectividad entre redes quedan pendientes. El flujo de invitaciones, reconexión y panel web fue validado por el propietario en macOS. El último ajuste de interfaz se probó en Linux con llavero simulado y su funcionamiento fue confirmado en macOS por el propietario; queda pendiente el flujo nativo en Windows.
+
+### Panel web
+
+Abre el panel desde **Ver sala en navegador** en el lanzador. La [entrada manual](http://127.0.0.1:8770/dashboard) sigue disponible para la CLI y las pruebas avanzadas. Dentro de la sala, elige a un jugador para ver su equipo, PC, medallas y decisiones recientes. [Cómo emitir un token y probar una sala](docs/PROJECT_CONTEXT.md#abrir-una-sala-de-prueba)
 
 ![Panel de la sala Ruta 101 con dos jugadores, tres medallas y el equipo de May en una partida de ejemplo.](docs/images/sala-dashboard.png)
 

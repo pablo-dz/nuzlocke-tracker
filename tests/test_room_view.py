@@ -80,6 +80,7 @@ class RoomViewTests(unittest.TestCase):
         self.assertEqual([fact["sequence"] for fact in prior["releases"]["items"]], [1])
         self.rooms.publish_view(self.room, self.player, self.view(cursor)[1])
         with self.rooms.db:
+            self.rooms.db.execute("DROP TABLE room_invitations")
             self.rooms.db.execute("DROP INDEX idx_room_releases")
             self.rooms.db.execute("PRAGMA user_version=4")
         with closing(RoomStore(self.rooms_file)) as reopened:

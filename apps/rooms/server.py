@@ -4,6 +4,9 @@ import argparse
 from contextlib import closing
 from dataclasses import asdict
 from functools import lru_cache
+from hashlib import sha256
+from secrets import token_urlsafe
+from time import monotonic
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from ipaddress import IPv4Address
@@ -57,9 +60,42 @@ class RoomHTTPServer(HTTPServer):
             self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
             self.tls.load_cert_chain(certfile, keyfile)
         self.database = database
+        self.dashboard_tickets = {}
         with closing(RoomStore(database)):
             pass
         super().__init__((str(address), port), RoomHandler)
+
+    def _prune_tickets(self):
+        now = monotonic()
+        self.dashboard_tickets = {key: value for key, value in self.dashboard_tickets.items()
+                                  if value[2] > now}
+
+    def service_actions(self):
+        self._prune_tickets()
+
+    def issue_dashboard_ticket(self, room_id, token):
+        """Transient, bounded handoff to the browser; never persist a bearer."""
+        self._prune_tickets()
+        if len(self.dashboard_tickets) >= 128:
+            raise RequestError(HTTPStatus.TOO_MANY_REQUESTS, "Too many pending dashboard openings")
+        code = token_urlsafe(32)
+        self.dashboard_tickets[sha256(code.encode("ascii")).digest()] = (room_id, token, monotonic() + 60)
+        return code
+
+    def redeem_dashboard_ticket(self, room_id, code, store):
+        self._prune_tickets()
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", code):
+            raise ValueError("Invalid dashboard access")
+        digest = sha256(code.encode("ascii")).digest()
+        ticket = self.dashboard_tickets.get(digest)
+        if ticket is None or ticket[0] != room_id:
+            raise ValueError("Dashboard access expired or already used")
+        del self.dashboard_tickets[digest]
+        token = ticket[1]
+        player = store.authenticate(token)
+        if player is None or store.get_member(room_id, player) is None:
+            raise RequestError(HTTPStatus.UNAUTHORIZED, "Dashboard access revoked")
+        return token
 
     def get_request(self):
         connection, address = super().get_request()
@@ -108,7 +144,24 @@ class RoomHandler(BaseHTTPRequestHandler):
             if url.path == "/":
                 return {"service": "nuzlocke-rooms", "health": "/health",
                         "api": "/v1/rooms", "dashboard": "/dashboard", "authentication": "Bearer token"}
+        # Only a valid, private, unexpired invitation can provision a credential.
+        invitation = re.fullmatch(r"/v1/rooms/([^/]+)/redeem", url.path)
+        if invitation and self.command == "POST" and not url.query:
+            data = self._json_body({"code", "token"})
+            return asdict(store.redeem_invitation(invitation[1], data["code"], data["token"]))
+        access = re.fullmatch(r"/v1/rooms/([^/]+)/dashboard-access", url.path)
+        if access and self.command == "POST" and not url.query:
+            data = self._json_body({"code"})
+            return {"token": self.server.redeem_dashboard_ticket(access[1], data["code"], store)}
         player = self._player(store)
+        ticket = re.fullmatch(r"/v1/rooms/([^/]+)/dashboard-ticket", url.path)
+        if ticket and self.command == "POST" and not url.query:
+            self._json_body(set())
+            member = store.get_member(ticket[1], player)
+            if member is None:
+                raise RequestError(HTTPStatus.NOT_FOUND, "Room not found")
+            token = self.headers.get("Authorization").split()[1]
+            return {"code": self.server.issue_dashboard_ticket(member.room_id, token)}
         if url.path == "/v1/rooms" and self.command == "POST" and not url.query:
             data = self._json_body({"room_id", "name", "display_name"})
             room = store.create_room(data["room_id"], data["name"], player, data["display_name"])
