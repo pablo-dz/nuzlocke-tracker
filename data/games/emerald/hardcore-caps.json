@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "game_code": "BPEE",
+  "stages": [
+    {"badge_mask": 0, "league_cleared": false, "cap": 15},
+    {"badge_mask": 1, "league_cleared": false, "cap": 19},
+    {"badge_mask": 3, "league_cleared": false, "cap": 24},
+    {"badge_mask": 7, "league_cleared": false, "cap": 29},
+    {"badge_mask": 15, "league_cleared": false, "cap": 31},
+    {"badge_mask": 31, "league_cleared": false, "cap": 33},
+    {"badge_mask": 63, "league_cleared": false, "cap": 42},
+    {"badge_mask": 127, "league_cleared": false, "cap": 46},
+    {"badge_mask": 255, "league_cleared": false, "cap": 58}
+  ]
+}

@@ -478,6 +478,8 @@ def main():
     run_action.add_argument("--review", metavar="RUN", help="Show saved rule findings and their evidence")
     parser.add_argument("--database", type=Path, default=DATABASE_PATH, metavar="FILE",
                         help="SQLite file for persistent runs")
+    parser.add_argument("--rules", choices=("classic", "hardcore"),
+                        help="Apply a built-in Emerald rule profile when creating a run")
     parser.add_argument("--permadeath", action="store_true",
                         help="Permanently enable the faint rule from now on for a persistent inventory run")
     parser.add_argument("--capture-zones", type=Path, metavar="FILE",
@@ -495,7 +497,18 @@ def main():
     if args.remember_token and args.room_link is None:
         parser.error("--remember-token requires --room-link")
     credential_store = credential_key = token_to_save = None
-    has_rule_options = args.permadeath or args.capture_zones is not None or args.level_caps is not None
+    custom_rules = args.permadeath or args.capture_zones is not None or args.level_caps is not None
+    if args.rules is not None:
+        if args.start is None:
+            parser.error("--rules requires --start; existing runs keep their stored rules")
+        if custom_rules:
+            parser.error("--rules cannot be combined with individual rule options")
+        profile_dir = PROJECT_ROOT / "data/games/emerald"
+        args.permadeath = True
+        args.capture_zones = profile_dir / "classic-zones.json"
+        if args.rules == "hardcore":
+            args.level_caps = profile_dir / "hardcore-caps.json"
+    has_rule_options = args.rules is not None or custom_rules
     room_client = None
     if args.room_link is not None:
         if args.room_url is not None:

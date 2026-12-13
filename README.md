@@ -42,7 +42,13 @@ python3 apps/tracker/main.py --inspect mi-partida
 | Seguir jugando otro día | `python3 apps/tracker/main.py --resume mi-partida` y vuelve a cargar el script en mGBA |
 | Revisar decisiones de reglas | `python3 apps/tracker/main.py --review mi-partida` |
 
-**Reglas opcionales.** Al crear la partida, añade `--permadeath` para registrar los desmayos como exclusiones permanentes. También puedes configurar la primera captura por zona, la excepción shiny, los duplicados por familia y los límites de nivel. [Cómo configurar las reglas](docs/PROJECT_CONTEXT.md#reglas-nuzlocke)
+**Reglas opcionales.** Para empezar con reglas Nuzlocke sin preparar archivos JSON:
+
+```sh
+python3 apps/tracker/main.py --start mi-nuzlocke --rules classic
+```
+
+`classic` activa muerte permanente, primera oportunidad por zona, excepción shiny y duplicados por familia. `hardcore` añade límites de nivel para el orden habitual de medallas (58 para la Liga). Solo se evalúan los hechos que observa el tracker: no se controlan objetos en combate, modo Set, regalos ni formatos especiales. Las zonas predefinidas incluyen las rutas, ciudades y varias cuevas; no cubren todos los mapas. Sin `--rules` ni opciones individuales, las reglas siguen desactivadas. Al reanudar no repitas el perfil: la configuración queda guardada en la partida. Las opciones individuales siguen disponibles para personalizar una partida. [Detalles y alcance de las reglas](docs/PROJECT_CONTEXT.md#reglas-nuzlocke)
 
 ## Ver una sala en el navegador
 

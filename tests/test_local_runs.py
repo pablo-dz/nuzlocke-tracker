@@ -93,6 +93,56 @@ class LocalRunTests(unittest.TestCase):
         self.assertEqual(summary["last_sequence"], 1)
         self.assertIsNotNone(summary["last_snapshot_at"])
 
+    def test_classic_profile_persists_rules(self):
+        output, serve = self.invoke_cli("--start", "classic", "--rules", "classic")
+        serve.assert_called_once()
+        self.assertIn("Permadeath: True | Capture zones: 77", output)
+        self.assertIn("Shiny bonus: True | Dupes clause: True | Level cap stages: 0", output)
+        with closing(TrackerStorage(self.path, "classic", "BPEE", run_mode="resume")) as storage:
+            assignments = dict(storage.db.execute(
+                "SELECT map_id, zone_id FROM capture_zone_maps WHERE run_id=?", ("classic",)))
+            self.assertEqual(len(assignments), 142)
+            self.assertEqual([assignments[i] for i in range(16, 50)],
+                             [f"route-{i}" for i in range(101, 135)])
+            self.assertEqual(assignments[6155], "petalburg-woods")
+            self.assertEqual({assignments[i] for i in range(6151, 6155)}, {"granite-cave"})
+            self.assertEqual(assignments[6159], assignments[6166])
+            self.assertNotEqual(assignments[39], assignments[50])
+            self.assertNotIn(6656, assignments)  # Safari battle format is not supported.
+            self.assertEqual(storage.get_level_cap_stages(), {})
+
+    def test_hardcore_profile_resumes_without_reloading_files(self):
+        output, serve = self.invoke_cli("--start", "hardcore", "--rules", "hardcore")
+        serve.assert_called_once()
+        self.assertIn("Level cap stages: 9", output)
+        expected = {(2 ** i - 1, False): cap for i, cap in enumerate(
+            (15, 19, 24, 29, 31, 33, 42, 46, 58))}
+        with closing(TrackerStorage(self.path, "hardcore", "BPEE", run_mode="resume")) as storage:
+            self.assertEqual(storage.get_level_cap_stages(), expected)
+        with (patch("apps.tracker.main.load_capture_zones", side_effect=AssertionError),
+              patch("apps.tracker.main.load_level_caps", side_effect=AssertionError)):
+            output, serve = self.invoke_cli("--resume", "hardcore")
+        self.assertIn("Permadeath: True | Capture zones: 77", output)
+        self.assertIn("Level cap stages: 9", output)
+        serve.assert_called_once()
+
+    def test_profiles_require_start_without_custom_options(self):
+        for args in (("--resume", "run"), ("--run", "run", "--mode", "inventory"),
+                     ("--list-runs",), ("--start", "run", "--permadeath"),
+                     ("--start", "run", "--capture-zones", "custom.json"),
+                     ("--start", "run", "--level-caps", "custom.json")):
+            with self.subTest(args=args), redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit):
+                self.invoke_cli(*args, "--rules", "classic")
+            self.assertIn("--rules", errors.getvalue())
+            self.assertFalse(self.path.exists())
+
+    def test_invalid_profile_data_does_not_create_run(self):
+        with (patch("apps.tracker.main.load_level_caps", side_effect=ValueError("invalid stages")),
+              redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit)):
+            self.invoke_cli("--start", "run", "--rules", "hardcore")
+        self.assertIn("Invalid level caps", errors.getvalue())
+        self.assertFalse(self.path.exists())
+
     def test_start_and_resume_prepare_mgba_script_without_rewriting_it(self):
         output, serve = self.invoke_cli("--start", "save")
         script = self.path.parent / "connect-mgba.lua"
