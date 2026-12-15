@@ -12,6 +12,7 @@ import webbrowser
 
 from .main import DATABASE_PATH, PROJECT_ROOT, parse_room_link
 from . import invitations
+from .host_service import HostService
 from .room_client import RoomClient
 from .storage import TrackerStorage
 
@@ -157,6 +158,7 @@ class Launcher:
         self.root, self.database = root, database
         self.messagebox, self.filedialog, self.simpledialog = messagebox, filedialog, simpledialog
         self.child = None
+        self.host_service = HostService()
         self.closing = False
         self.stopping = False
         self.run_ids = []
@@ -167,6 +169,7 @@ class Launcher:
         self.ca = tk.StringVar()
         self.remember = tk.BooleanVar()
         self.status = tk.StringVar(value="Tracker detenido")
+        self.host_status = tk.StringVar(value="Servidor de anfitrión detenido")
         self.room_status = tk.StringVar(value="Sin sala nueva. Al retomar se recupera la conexión guardada.")
         self.pending_profile = None
         self.pending_invitation = None
@@ -215,6 +218,9 @@ class Launcher:
         ttk.Button(room, text="Crear sala / invitar amigos", command=self.admin_rooms).grid(row=1, column=0, sticky="ew", padx=3)
         ttk.Button(room, text="Unirse con invitación", command=self.join_invitation).grid(row=1, column=1, sticky="ew", padx=3)
         ttk.Button(room, text="Jugar sin sala", command=self.choose_local).grid(row=1, column=2, sticky="ew", padx=3)
+        self.host_button = ttk.Button(room, text="Iniciar servidor de anfitrión", command=self.start_host)
+        self.host_button.grid(row=3, column=0, sticky="w", padx=3, pady=3)
+        ttk.Label(room, textvariable=self.host_status, wraplength=300).grid(row=3, column=1, columnspan=2, sticky="w")
         advanced = ttk.LabelFrame(room, text="Conexión avanzada", padding=6)
         advanced.columnconfigure(1, weight=1)
         ttk.Label(advanced, text="Enlace").grid(row=0, column=0, sticky="w")
@@ -226,11 +232,12 @@ class Launcher:
         ttk.Label(advanced, text="CA privada").grid(row=2, column=0, sticky="w")
         ttk.Entry(advanced, textvariable=self.ca).grid(row=2, column=1, sticky="ew", padx=6)
         ttk.Button(advanced, text="Elegir PEM", command=self.choose_ca).grid(row=2, column=2, sticky="ew")
+        ttk.Button(advanced, text="Administración manual", command=lambda: self.admin_rooms(manual=True)).grid(row=3, column=0, columnspan=3, sticky="w")
         def toggle_advanced():
             if advanced.winfo_ismapped():
                 advanced.grid_remove()
             else:
-                advanced.grid(row=3, column=0, columnspan=3, sticky="ew")
+                advanced.grid(row=4, column=0, columnspan=3, sticky="ew")
         ttk.Button(room, text="Configuración avanzada", command=toggle_advanced).grid(row=2, column=0, sticky="w", pady=4)
         ttk.Button(room, text="Ver sala en navegador", command=self.open_room).grid(row=2, column=1, columnspan=2, sticky="e", pady=4)
 
@@ -283,7 +290,17 @@ class Launcher:
         except ValueError as error:
             self.messagebox.showerror("Sala", str(error), parent=self.root)
 
-    def admin_rooms(self):
+    def start_host(self):
+        try:
+            self.host_service.start()
+        except (OSError, ValueError, sqlite3.Error) as error:
+            self.messagebox.showerror("Servidor", str(error), parent=self.root)
+            return False
+        self.host_status.set("Servidor activo en este equipo · conserva esta ventana abierta")
+        self.host_button.configure(state="disabled")
+        return True
+
+    def admin_rooms(self, *, manual=False):
         if self.child is not None:
             self.messagebox.showerror("Salas", "Detén primero el tracker.", parent=self.root)
             return
@@ -292,8 +309,19 @@ class Launcher:
         except ValueError as error:
             self.messagebox.showerror("Sala", str(error), parent=self.root)
             return
-        from .room_admin import RoomAdmin
-        RoomAdmin(self.root, self.apply_room_credentials)
+        from .room_admin import GuestOriginSettings, RoomAdmin
+        if manual:
+            RoomAdmin(self.root, self.apply_room_credentials)
+        elif self.start_host():
+            settings = GuestOriginSettings(self.host_service.database)
+            try:
+                guest_origin = settings.load()
+            except (OSError, ValueError) as error:
+                self.messagebox.showerror("Acceso remoto", f"No se pudo leer la dirección guardada: {error}", parent=self.root)
+                return
+            RoomAdmin(self.root, self.apply_room_credentials, database=self.host_service.database, managed=True,
+                      origin=f"http://127.0.0.1:{self.host_service.server.server_port}",
+                      guest_settings=settings, guest_origin=guest_origin)
 
     def apply_room_credentials(self, link, token, name):
         self.pending_profile = {"link": link, "token": token, "name": name, "ca": ""}
@@ -451,7 +479,7 @@ class Launcher:
                 self.child = None
                 self.stopping = False
                 if self.closing:
-                    self.root.destroy()
+                    self.finish_close()
                     return
                 self.status.set("Tracker detenido" if result == 0 else f"Error de inicio o ejecución ({result}); revisa el registro")
                 self.start_button.configure(state="normal")
@@ -459,6 +487,9 @@ class Launcher:
                 self.refresh_button.configure(state="normal")
                 self.stop_button.configure(state="disabled")
                 self.refresh()
+        if not self.host_service.running and str(self.host_button.cget("state")) == "disabled":
+            self.host_status.set("Servidor de anfitrión detenido")
+            self.host_button.configure(state="normal")
         self.root.after(100, self.tick)
 
     def stop(self):
@@ -468,9 +499,19 @@ class Launcher:
             self.stop_button.configure(state="disabled")
             self.child.stop()
 
+    def finish_close(self):
+        self.host_service.stop()
+        self.root.destroy()
+
     def close(self):
+        if self.closing:
+            return
+        if self.host_service.running and not self.messagebox.askyesno(
+                "Cerrar servidor", "Al cerrar esta ventana tus amigos perderán la conexión al servidor. ¿Cerrar?",
+                parent=self.root):
+            return
         if self.child is None:
-            self.root.destroy()
+            self.finish_close()
         else:
             self.closing = True
             self.stop()
@@ -488,8 +529,11 @@ def main():
         root = tk.Tk()
     except tk.TclError:
         parser.exit(1, "Could not open the desktop window. Run in a graphical session with Tk available.\n")
-    Launcher(root, args.database)
-    root.mainloop()
+    launcher = Launcher(root, args.database)
+    try:
+        root.mainloop()
+    finally:
+        launcher.host_service.stop()
 
 
 if __name__ == "__main__":

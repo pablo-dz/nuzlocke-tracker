@@ -1,6 +1,7 @@
 """Local host administration; players receive a private, one-use invitation."""
 from contextlib import closing
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import sqlite3
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -26,11 +27,54 @@ def room_link(origin, room_id):
     return link
 
 
+def validate_guest_origin(value):
+    """A configured remote endpoint must be a bare, credential-free HTTPS origin."""
+    value = value.strip()
+    if not value:
+        return ""
+    link = room_link(value, "00000000-0000-0000-0000-000000000000")
+    origin, _ = parse_room_link(link)
+    if not origin.startswith("https://"):
+        raise ValueError("La dirección para amigos debe comenzar con https://.")
+    return origin
+
+
+class GuestOriginSettings:
+    """Non-secret host configuration beside the owned room database."""
+    def __init__(self, database):
+        self.path = Path(database).with_name(Path(database).name + ".guest-origin")
+
+    def load(self):
+        try:
+            value = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""
+        return validate_guest_origin(value)
+
+    def save(self, value):
+        origin = validate_guest_origin(value)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not origin:
+            self.path.unlink(missing_ok=True)
+            return ""
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as file:
+                temporary = Path(file.name)
+                file.write(origin + "\n")
+            temporary.replace(self.path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return origin
+
+
 class RoomAdmin:
     """The local server operator creates rooms and distributes named invitations."""
-    def __init__(self, parent, use_credentials, *, database=DEFAULT_DATABASE):
+    def __init__(self, parent, use_credentials, *, database=DEFAULT_DATABASE, managed=False, origin=DEFAULT_ORIGIN,
+                 guest_settings=None, guest_origin=""):
         import tkinter as tk
-        from tkinter import filedialog, messagebox, ttk
+        from tkinter import filedialog, messagebox, simpledialog, ttk
 
         self.window = tk.Toplevel(parent)
         self.window.title("Nuzlocke Tracker · Crear sala e invitar")
@@ -38,9 +82,11 @@ class RoomAdmin:
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.grab_set()
         self.use_credentials = use_credentials
-        self.messagebox, self.filedialog = messagebox, filedialog
+        self.messagebox, self.filedialog, self.simpledialog = messagebox, filedialog, simpledialog
+        self.guest_settings = guest_settings
+        self.guest_origin = guest_origin
         self.database = Path(database).absolute()
-        self.origin = tk.StringVar(value=DEFAULT_ORIGIN)
+        self.origin = tk.StringVar(value=origin)
         self.db_label = tk.StringVar(value=str(self.database))
         self.name, self.owner, self.guest = tk.StringVar(), tk.StringVar(), tk.StringVar()
         self.status = tk.StringVar(value="Crea una sala o elige una existente.")
@@ -87,12 +133,41 @@ class RoomAdmin:
                 advanced.grid_remove()
             else:
                 advanced.grid(row=12, column=0, columnspan=3, sticky="ew")
-        ttk.Button(page, text="Configuración avanzada", command=toggle).grid(row=11, column=0, columnspan=3, sticky="w")
+        if not managed:
+            ttk.Button(page, text="Configuración avanzada", command=toggle).grid(row=11, column=0, columnspan=3, sticky="w")
+        else:
+            self.guest_status = tk.StringVar(value=self.guest_address_text())
+            ttk.Label(page, textvariable=self.guest_status, wraplength=540).grid(row=11, column=0, columnspan=3, sticky="w")
+            ttk.Button(page, text="Configurar acceso remoto", command=self.configure_guest_origin).grid(
+                row=12, column=0, columnspan=3, sticky="w")
         self.origin.trace_add("write", lambda *_: self.clear_invitation())
         for child in page.winfo_children():
             if child != advanced:
                 child.grid_configure(padx=3, pady=3)
         self.refresh()
+
+    def guest_address_text(self):
+        if self.guest_origin:
+            return f"Invitaciones remotas: {self.guest_origin}"
+        return "Invitaciones locales: solo funcionan en este equipo. Configura el acceso remoto para tus amigos."
+
+    def configure_guest_origin(self):
+        value = self.simpledialog.askstring(
+            "Acceso remoto", "Pega la dirección HTTPS privada de tu servidor. Deja vacío para volver al modo local. "
+            "Usa únicamente una dirección que controles.", initialvalue=self.guest_origin, parent=self.window)
+        if value is None:
+            return
+        try:
+            self.guest_origin = self.guest_settings.save(value)
+        except (OSError, ValueError) as error:
+            self.error(error)
+            return
+        self.clear_invitation()
+        self.guest_status.set(self.guest_address_text())
+        self.status.set("Dirección guardada. Crea o renueva una invitación para usarla.")
+
+    def guest_link(self, room_id):
+        return room_link(self.guest_origin or self.origin.get().strip(), room_id)
 
     def error(self, error):
         self.messagebox.showerror("Salas", str(error), parent=self.window)
@@ -186,7 +261,7 @@ class RoomAdmin:
     def invite(self):
         try:
             room = self.selected_room()
-            link = room_link(self.origin.get().strip(), room.id)
+            link = self.guest_link(room.id)
             with closing(RoomStore(self.database)) as store:
                 member, code = store.invite_guest(room.id, self.guest.get())
             self.select_room(member.player_id)
@@ -204,7 +279,7 @@ class RoomAdmin:
             member = self.members[index]
             if member.player_id == room.owner_id:
                 raise ValueError("Para el anfitrión utiliza Recuperar acceso del anfitrión.")
-            link = room_link(self.origin.get().strip(), room.id)
+            link = self.guest_link(room.id)
             if not self.messagebox.askyesno("Renovar invitación", f"¿Crear una nueva invitación privada para {member.display_name}? "
                      "Al aceptarla, se sustituirá su acceso anterior.", parent=self.window):
                 return
@@ -218,7 +293,8 @@ class RoomAdmin:
         if self.invitation:
             self.window.clipboard_clear()
             self.window.clipboard_append(self.invitation)
-            self.status.set("Invitación copiada. Pégala en un mensaje privado para tu amigo. Dura 24 horas y es de un solo uso.")
+            scope = "remota" if self.guest_origin else "local" if self.origin.get().startswith("http://") else "privada"
+            self.status.set(f"Invitación {scope} copiada. Pégala en un mensaje privado. Dura 24 horas y es de un solo uso.")
 
     def close(self):
         self.clear_invitation()

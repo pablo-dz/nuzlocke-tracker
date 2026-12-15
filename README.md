@@ -41,7 +41,7 @@ En la ventana puedes crear una partida con `classic`, `hardcore` o `none`, o sel
 
 El lanzador inicia y detiene un único tracker hijo. Cuando indique que espera a mGBA, abre tu ROM y carga manualmente `connect-mgba.lua` como en el paso 2; el botón Copiar ruta facilita localizarlo. Abre el save correspondiente a la partida seleccionada. Detén el tracker antes de cambiar de partida y comprueba que el estado indica que se detuvo. Los datos del juego siguen guardándose en mGBA según su flujo normal. Para probar el lanzador sin tocar tu base habitual, añade `--database .local/launcher-smoke.sqlite3`.
 
-Esta primera ventana se validó en Linux con una conexión de emulador simulada. El propietario confirmó su funcionamiento en macOS con mGBA real, una sala local y el llavero nativo. Windows y HTTPS desde el lanzador siguen pendientes de validación. No incluye instalador autónomo ni alojamiento automático. Para crear salas e invitar amigos, utiliza el flujo gráfico descrito abajo. Si prefieres no usar la interfaz, sigue el flujo por terminal de abajo.
+Esta primera ventana se validó en Linux con una conexión de emulador simulada. El propietario confirmó su funcionamiento en macOS con mGBA real, una sala local y el llavero nativo. Windows y HTTPS desde el lanzador siguen pendientes de validación. No incluye instalador autónomo ni alojamiento en la nube. Para crear salas e invitar amigos, utiliza el flujo gráfico descrito abajo. Si prefieres no usar la interfaz, sigue el flujo por terminal de abajo.
 
 ### 1. Inicia el tracker
 
@@ -87,7 +87,7 @@ python3 apps/tracker/main.py --start mi-nuzlocke --rules classic
 
 ## Ver una sala en el navegador
 
-Para jugar en local, los tres pasos anteriores son suficientes. Para ver una sala compartida, inicia el servicio en otra terminal.
+Para jugar en local, los tres pasos anteriores son suficientes. El lanzador puede iniciar el servicio de salas del anfitrión. Si usas la CLI, también puedes iniciarlo manualmente en otra terminal.
 
 ```sh
 python3 -m apps.rooms.server serve
@@ -95,7 +95,7 @@ python3 -m apps.rooms.server serve
 
 ### Crear una sala e invitar amigos
 
-Por ahora el anfitrión inicia el servicio en una terminal (`python3 -m apps.rooms.server serve`, o con el Python de `.venv`). Los jugadores abren el lanzador normal. La conexión gráfica simplificada requiere el llavero nativo con `keyring` en cada equipo. Para una prueba local no cambies la configuración del servidor: el origen predeterminado es `http://127.0.0.1:8770` y la base del servidor es `.local/rooms.sqlite3`.
+Los jugadores abren el lanzador normal. Al pulsar **Crear sala / invitar amigos**, se inicia automáticamente el servidor local del anfitrión si no está activo. Para retomar una sala que alojaste anteriormente, pulsa **Iniciar servidor de anfitrión** antes de retomar tu partida. Detener el tracker no detiene el servidor; mantén abierta la ventana del anfitrión mientras los demás jueguen. Cerrar la ventana pide confirmación y detiene solo el servicio que inició ese lanzador. Si el puerto ya está ocupado, no se reutiliza ni se detiene el proceso existente. La conexión gráfica simplificada requiere el llavero nativo con `keyring` en cada equipo. Para una prueba local no cambies la configuración del servidor: el origen predeterminado es `http://127.0.0.1:8770` y la base del servidor es `.local/rooms.sqlite3`.
 
 **Anfitrión:**
 
@@ -109,7 +109,7 @@ Para recuperar el acceso perdido, el anfitrión puede seleccionar a un invitado 
 
 **Ver la sala:** una vez iniciada la partida multijugador, pulsa **Ver sala en navegador**. La aplicación solicita un permiso de apertura de un solo uso que caduca en 60 segundos; no tienes que introducir el token. Si caduca o cierras/recargas la página, vuelve a pulsar el botón desde el lanzador. La autenticación manual antigua permanece como opción avanzada.
 
-Si el servidor usa otra base u origen, el anfitrión puede abrir **Configuración avanzada** en la administración y seleccionarlos explícitamente. La base debe corresponder al servidor de confianza, y nunca se comparte con otros jugadores. Las conexiones remotas requieren HTTPS y una dirección alcanzable; loopback no permite invitar a otro computador. Los clientes y el navegador deben confiar en el certificado del servidor. El arranque automático del servicio y la conectividad entre redes quedan pendientes. El flujo de invitaciones, reconexión y panel web fue validado por el propietario en macOS. El último ajuste de interfaz se probó en Linux con llavero simulado y su funcionamiento fue confirmado en macOS por el propietario; queda pendiente el flujo nativo en Windows.
+Si iniciaste el servicio por separado o usas otra base u origen, abre **Configuración avanzada → Administración manual** en el lanzador y selecciona esos parámetros en la administración. La base debe corresponder al servidor de confianza, y nunca se comparte con otros jugadores. Las conexiones remotas requieren HTTPS y una dirección alcanzable; loopback no permite invitar a otro computador. Los clientes y el navegador deben confiar en el certificado del servidor. El arranque gráfico escucha únicamente en loopback y fue validado en macOS. Para jugar desde distintas redes, configura un proxy HTTPS privado de confianza (por ejemplo, Tailscale Serve hacia `http://127.0.0.1:8770`) y comprueba que su ruta `/health` responde correctamente. En **Crear sala / invitar amigos → Configurar acceso remoto**, introduce solo su dirección HTTPS, sin ruta. Se guarda localmente junto a la base de salas y se utiliza para las nuevas invitaciones y renovaciones; tu propio acceso sigue siendo local. Los invitados necesitan acceso a esa red privada. Si dejas la dirección vacía, las nuevas invitaciones vuelven a ser locales. Las invitaciones anteriores y conexiones guardadas no se reescriben. No expongas el servidor experimental públicamente. La prueba real entre redes y la validación nativa en Windows siguen pendientes. El flujo de invitaciones, reconexión y panel web fue validado por el propietario en macOS. El último ajuste de interfaz se probó en Linux con llavero simulado y su funcionamiento fue confirmado en macOS por el propietario; queda pendiente el flujo nativo en Windows.
 
 ### Panel web
 

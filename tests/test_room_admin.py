@@ -7,6 +7,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import MagicMock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -14,7 +15,8 @@ from uuid import uuid4
 from apps.rooms.server import RoomHTTPServer
 from apps.rooms.storage import RoomStore
 from apps.tracker.main import parse_room_link
-from apps.tracker.room_admin import room_link
+from apps.tracker.room_admin import GuestOriginSettings, RoomAdmin, room_link
+from apps.tracker.invitations import parse_invitation
 
 
 class RoomAdminTests(unittest.TestCase):
@@ -82,6 +84,63 @@ class RoomAdminTests(unittest.TestCase):
                        "https://localhost/path", "https://localhost?token=x", "https://localhost#x"):
             with self.subTest(origin=origin), self.assertRaises(ValueError):
                 room_link(origin, room_id)
+
+    def test_guest_origin_settings_persist_and_clear(self):
+        settings = GuestOriginSettings(self.path)
+        self.assertEqual(settings.load(), "")
+        self.assertEqual(settings.save(" https://host.example.ts.net/ "), "https://host.example.ts.net")
+        self.assertEqual(GuestOriginSettings(self.path).load(), "https://host.example.ts.net")
+        self.assertFalse(self.path.exists())
+        self.assertEqual(settings.save(""), "")
+        self.assertEqual(settings.load(), "")
+        self.assertFalse(settings.path.exists())
+
+    def test_invalid_guest_origin_does_not_replace_saved_address(self):
+        settings = GuestOriginSettings(self.path)
+        origin = "https://host.example.ts.net"
+        settings.save(origin)
+        for value in ("http://127.0.0.1:8770", "http://host.example.ts.net", "https://host.example.ts.net/health",
+                      "https://user:secret@host.example.ts.net", "https://host.example.ts.net?x=1",
+                      "https://host.example.ts.net#invite=x", "https://host.example.ts.net:0"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                settings.save(value)
+            self.assertEqual(settings.load(), origin)
+
+    def test_managed_remote_invite_and_renew_keep_host_local(self):
+        admin = RoomAdmin.__new__(RoomAdmin)
+        admin.database = self.path
+        admin.origin = MagicMock()
+        admin.origin.get.return_value = "http://127.0.0.1:8770"
+        admin.guest_origin = "https://host.example.ts.net"
+        admin.name, admin.owner, admin.guest = MagicMock(), MagicMock(), MagicMock()
+        admin.name.get.return_value = "Room"
+        admin.owner.get.return_value = "Host"
+        admin.guest.get.return_value = "Guest"
+        admin.refresh, admin.select_room = MagicMock(), MagicMock()
+        admin.use_credentials, admin.status, admin.copy_button = MagicMock(), MagicMock(), MagicMock()
+        admin.error = MagicMock(side_effect=AssertionError)
+        admin.create()
+        with closing(RoomStore(self.path)) as store:
+            room = store.list_rooms()[0]
+        self.assertEqual(parse_room_link(admin.use_credentials.call_args.args[0]), (admin.origin.get(), room.id))
+        admin.selected_room = lambda: room
+        admin.invite()
+        link, code = parse_invitation(admin.invitation)
+        self.assertEqual(parse_room_link(link), (admin.guest_origin, room.id))
+        with closing(RoomStore(self.path)) as store:
+            admin.members = store.list_members(room.id)
+        guest_index = next(i for i, member in enumerate(admin.members) if member.player_id != room.owner_id)
+        admin.member_list, admin.messagebox, admin.window = MagicMock(), MagicMock(), MagicMock()
+        admin.member_list.current.return_value = guest_index
+        admin.messagebox.askyesno.return_value = True
+        admin.renew()
+        renewed_link, renewed_code = parse_invitation(admin.invitation)
+        self.assertEqual(renewed_link, link)
+        self.assertNotEqual(code, renewed_code)
+        admin.recover_host()
+        self.assertEqual(parse_room_link(admin.use_credentials.call_args.args[0]), (admin.origin.get(), room.id))
+        admin.guest_origin = ""
+        self.assertEqual(parse_room_link(admin.guest_link(room.id)), (admin.origin.get(), room.id))
 
     def test_real_http_server_accepts_provisioned_members_only(self):
         with RoomHTTPServer(self.path, 0) as server:
