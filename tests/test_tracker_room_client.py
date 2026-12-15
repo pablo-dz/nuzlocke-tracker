@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -25,6 +26,31 @@ class TrackerRoomClientTests(unittest.TestCase):
         self.room_id = str(uuid4())
         self.token = "A" * 43
         self.enterContext(patch("apps.tracker.main.native_store", return_value=None))
+
+    def test_windows_https_uses_public_ca_bundle(self):
+        with (patch("apps.tracker.room_client.sys.platform", "win32"),
+              patch.dict("sys.modules", {"certifi": SimpleNamespace(where=lambda: "public.pem")}),
+              patch("apps.tracker.room_client.ssl.create_default_context") as context):
+            client = RoomClient("https://rooms.example.test", self.room_id, self.token)
+            context.assert_called_once_with(cafile="public.pem")
+            self.assertIs(client.tls, context.return_value)
+
+    def test_explicit_ca_overrides_windows_public_bundle(self):
+        with (patch("apps.tracker.room_client.sys.platform", "win32"),
+              patch.dict("sys.modules", {"certifi": SimpleNamespace(where=lambda: "public.pem")}),
+              patch("apps.tracker.room_client.ssl.create_default_context") as context):
+            RoomClient("https://rooms.example.test", self.room_id, self.token, cafile="private.pem")
+            context.assert_called_once_with(cafile="private.pem")
+
+    def test_missing_optional_bundle_and_other_platforms_keep_default_verification(self):
+        for platform in ("win32", "linux", "darwin"):
+            with (self.subTest(platform=platform),
+                  patch("apps.tracker.room_client.sys.platform", platform),
+                  patch.dict("sys.modules", {"certifi": None}),
+                  patch("apps.tracker.room_client.ssl.create_default_context") as context):
+                RoomClient("https://rooms.example.test", self.room_id, self.token)
+                context.assert_called_once_with(cafile=None)
+                self.assertIsNone(RoomClient(DEFAULT_ROOM_URL, self.room_id, self.token).tls)
 
     def test_start_and_resume_enable_worker_without_changing_local_receiver(self):
         url = "http://127.0.0.1:9999"

@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import ssl
+import sys
 from threading import Event, Thread
 from time import monotonic
 from urllib.parse import urlsplit
@@ -40,6 +41,18 @@ def _cursor(response):
     return position
 
 
+def room_tls_context(cafile=None):
+    """Keep explicit private CAs; use public roots on Windows when available."""
+    if cafile is None and sys.platform == "win32":
+        try:
+            import certifi
+        except ImportError:
+            pass
+        else:
+            cafile = certifi.where()
+    return ssl.create_default_context(cafile=cafile)
+
+
 class RoomClient:
     def __init__(self, url, room_id, token, *, cafile=None):
         endpoint = urlsplit(url)
@@ -61,7 +74,7 @@ class RoomClient:
         if not token or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             raise ValueError("Set NUZLOCKE_ROOM_TOKEN to the player's room token")
         self.headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-        self.tls = ssl.create_default_context(cafile=cafile) if endpoint.scheme == "https" else None
+        self.tls = room_tls_context(cafile) if endpoint.scheme == "https" else None
 
     def _request(self, method, route, payload):
         connection = (HTTPSConnection(self.host, self.port, timeout=REQUEST_TIMEOUT, context=self.tls)

@@ -46,12 +46,37 @@ def prepare_environment(root, interpreter, platform):
     return python
 
 
+def offer_windows_multiplayer(root, python):
+    """Ask once per launch if optional multiplayer packages are missing."""
+    result = subprocess.run(
+        [str(python), '-c',
+         'import importlib.util, sys; sys.exit(0 if all(importlib.util.find_spec(p) is not None '
+         'for p in ("keyring", "certifi")) else 1)'],
+        cwd=root,
+    )
+    if result.returncode == 0 or not sys.stdin.isatty():
+        return
+    try:
+        answer = input('Install optional multiplayer support (keyring and certifi)? [y/N]: ')
+    except EOFError:
+        return
+    if answer.strip().lower() not in ('y', 'yes', 's', 'si', 'sí'):
+        return
+    try:
+        subprocess.run([str(python), '-m', 'pip', 'install', 'keyring', 'certifi'], cwd=root, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        print('Multiplayer setup failed. Local play is still available. See README.md.', flush=True)
+
+
 def run(root, interpreter, platform, *, check_only=False, install_keyring=False):
     if install_keyring and platform not in ('darwin', 'win32'):
         raise RuntimeError('Native credential storage is only supported on macOS and Windows.')
     python = prepare_environment(root, interpreter, platform)
     if install_keyring:
-        subprocess.run([str(python), '-m', 'pip', 'install', 'keyring'], cwd=root, check=True)
+        packages = ['keyring', 'certifi'] if platform == 'win32' else ['keyring']
+        subprocess.run([str(python), '-m', 'pip', 'install', *packages], cwd=root, check=True)
+    elif platform == 'win32' and not check_only:
+        offer_windows_multiplayer(root, python)
     if check_only:
         print(f'Python and Tk ready: {python}', flush=True)
         return 0
@@ -61,7 +86,7 @@ def run(root, interpreter, platform, *, check_only=False, install_keyring=False)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Prepare/check the environment without opening a window')
-    parser.add_argument('--install-keyring', action='store_true', help='Install optional native credential support in .venv')
+    parser.add_argument('--install-keyring', action='store_true', help='Install native credential support (and public HTTPS roots on Windows) in .venv')
     args = parser.parse_args()
     if sys.version_info < MIN_PYTHON:
         parser.exit(1, 'Python 3.11 or newer is required.\n')

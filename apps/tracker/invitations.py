@@ -4,6 +4,7 @@ from hashlib import sha256
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
 import json
 import re
+import ssl
 from secrets import token_urlsafe
 
 from .main import parse_room_link
@@ -91,6 +92,8 @@ def redeem(value, ca=""):
                 if (not isinstance(member, dict) or member.get("room_id") != room
                         or not isinstance(member.get("display_name"), str)):
                     raise ValueError("Respuesta de sala inválida.")
+    except ssl.SSLCertVerificationError:
+        raise ValueError("No se pudo verificar el certificado HTTPS del servidor. Comprueba los certificados y la fecha del equipo.") from None
     except (OSError, HTTPException, UnicodeError, json.JSONDecodeError):
         raise ValueError("No se pudo confirmar la invitación. Comprueba la conexión o pide una nueva al anfitrión.") from None
     return {"link": link, "token": token, "ca": ca, "name": member["display_name"]}

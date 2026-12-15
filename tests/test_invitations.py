@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 from secrets import token_urlsafe
 import json
+import ssl
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from tempfile import TemporaryDirectory
@@ -37,6 +38,15 @@ class InvitationsTests(unittest.TestCase):
         self.path = self.directory / "rooms.sqlite3"
         self.store = self.enterContext(closing(RoomStore(self.path)))
         self.room, self.owner_token = self.store.create_room_with_owner("Route 101", "Host")
+
+    def test_certificate_failure_is_reported_without_exposing_invitation(self):
+        _, code = self.store.invite_guest(self.room.id, "Guest")
+        link = invitations.invitation_link(room_link("https://rooms.example.test", self.room.id), code)
+        with patch("apps.tracker.invitations.HTTPSConnection") as connection:
+            connection.return_value.request.side_effect = ssl.SSLCertVerificationError("expired")
+            with self.assertRaisesRegex(ValueError, "certificado HTTPS") as error:
+                invitations.redeem(link)
+            self.assertNotIn(code, str(error.exception))
 
     def test_invitation_is_private_one_use_and_room_specific(self):
         guest, code = self.store.invite_guest(self.room.id, "Guest")

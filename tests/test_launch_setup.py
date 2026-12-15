@@ -72,3 +72,33 @@ class LaunchSetupTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'only supported'):
             setup.run(self.root, '/base/python', 'linux', install_keyring=True)
         command.assert_not_called()
+
+    @patch.object(setup.subprocess, 'run')
+    def test_windows_explicit_install_includes_public_ca_bundle(self, command):
+        python = setup.venv_python(self.root / '.venv', 'win32')
+        python.parent.mkdir(parents=True)
+        python.touch()
+        self.assertEqual(setup.run(self.root, '/base/python', 'win32', check_only=True, install_keyring=True), 0)
+        self.assertEqual(command.call_args_list[-1].args[0], [str(python), '-m', 'pip', 'install', 'keyring', 'certifi'])
+
+    @patch.object(setup.subprocess, 'run')
+    @patch('sys.stdin.isatty', return_value=True)
+    @patch('builtins.input', return_value='s')
+    def test_windows_missing_packages_offer_installation(self, prompt, tty, command):
+        command.return_value.returncode = 1
+        setup.offer_windows_multiplayer(self.root, self.python)
+        prompt.assert_called_once()
+        self.assertEqual(command.call_args_list[-1].args[0], [str(self.python), '-m', 'pip', 'install', 'keyring', 'certifi'])
+
+    @patch.object(setup.subprocess, 'run')
+    @patch('sys.stdin.isatty', return_value=True)
+    @patch('builtins.input', return_value='n')
+    def test_windows_declines_or_already_has_packages(self, prompt, tty, command):
+        command.return_value.returncode = 1
+        setup.offer_windows_multiplayer(self.root, self.python)
+        self.assertEqual(command.call_count, 1)
+        prompt.reset_mock()
+        command.return_value.returncode = 0
+        setup.offer_windows_multiplayer(self.root, self.python)
+        self.assertEqual(command.call_count, 2)
+        prompt.assert_not_called()
